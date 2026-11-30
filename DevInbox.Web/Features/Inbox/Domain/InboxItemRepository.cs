@@ -81,7 +81,8 @@ public class InboxItemRepository(AppDbContext dbContext, IFeatureManager feature
 
         if (itemType.HasValue)
         {
-            query = query.Where(i => i.Type == itemType.Value);
+            var types = itemType.Value.Expand();
+            query = query.Where(i => types.Contains(i.Type));
         }
 
         // Notes attached to another item aren't their own inbox entry — they're surfaced inline on the
@@ -234,11 +235,12 @@ public class InboxItemRepository(AppDbContext dbContext, IFeatureManager feature
         string scopePrefix,
         IReadOnlyCollection<string> externalIds)
     {
+        var types = type.Expand();
         return Set
             .Include(i => i.State)
             .Where(i => i.InboxId == inboxId
                         && i.Source == source
-                        && i.Type == type
+                        && types.Contains(i.Type)
                         && i.Scope != null && i.Scope.StartsWith(scopePrefix)
                         && i.ExternalId != null && externalIds.Contains(i.ExternalId))
             .ToListAsync();
@@ -328,8 +330,9 @@ public class InboxItemRepository(AppDbContext dbContext, IFeatureManager feature
 
     public async Task<string[]> GetDistinctScopesAsync(long userId, ItemType type)
     {
+        var types = type.Expand();
         return await Set
-            .Where(i => i.InboxId == userId && i.Type == type && i.Scope != null)
+            .Where(i => i.InboxId == userId && types.Contains(i.Type) && i.Scope != null)
             .Select(i => i.Scope!)
             .Distinct()
             .OrderBy(scope => scope)

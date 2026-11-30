@@ -11,6 +11,7 @@ using Microsoft.Extensions.Options;
 using InboxReason = DevInbox.Web.Features.Inbox.Domain.InboxReason;
 using ItemSource = DevInbox.Web.Features.Inbox.Domain.ItemSource;
 using ItemType = DevInbox.Web.Features.Inbox.Domain.ItemType;
+using GeneratedItemType = DevInbox.Web.Infrastructure.OpenApi.Generated.ItemType;
 
 namespace DevInbox.Web.Features.ADO;
 
@@ -90,11 +91,12 @@ public class AdoService(
 
         var workItem = await adoClient.GetWorkItemDetailAsync(accessToken, organization, workItemId, ct);
         var comments = await adoClient.GetWorkItemCommentsAsync(accessToken, organization, project, workItemId, ct);
-        var parentRelation = workItem.Relations?.FirstOrDefault(r => r.Rel == "System.LinkTypes.Hierarchy-Reverse");
-
+        var linkedWorkItems = await ResolveLinkedWorkItemsAsync(accessToken, organization, project, workItem, ct);
+        var parent = linkedWorkItems.FirstOrDefault(l => l.Relation == AdoLinkRelation.Parent);
         return new AdoWorkItemDetail
         {
             WorkItemId = workItem.Id.ToString(),
+            Organization = organization,
             Project = workItem.Fields.TeamProject ?? project,
             Title = workItem.Fields.Title ?? string.Empty,
             WorkItemType = workItem.Fields.WorkItemType ?? string.Empty,
@@ -111,7 +113,8 @@ public class AdoService(
             UpdatedAt = workItem.Fields.ChangedDate ?? DateTimeOffset.UtcNow,
             Url = $"https://dev.azure.com/{organization}/{Uri.EscapeDataString(project)}/_workitems/edit/{workItem.Id}",
             Tags = SplitTags(workItem.Fields.Tags),
-            Parent = parentRelation is null ? null : MapParentWorkItem(parentRelation),
+            Parent = parent is null ? null : new LinkedItem { Id = parent.Id, Title = parent.Title, Type = "WorkItem", Url = parent.Url },
+            LinkedWorkItems = linkedWorkItems,
             Comments = [.. comments
                 .OrderByDescending(c => c.CreatedDate)
                 .Select(c => new CommentPreview
@@ -185,15 +188,71 @@ public class AdoService(
             : [.. tags.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
 
     /// <summary>
-    /// The parent relation only carries the parent's REST url (no title/type) — extracting the id
-    /// from it avoids an extra "fetch the parent's title" call for what is, at most, a secondary
-    /// detail-view breadcrumb.
+    /// Maps parent/child/related work item relations, then hydrates id → title/type/state with a
+    /// single batch call (relations only carry REST urls). Falls back to bare ids if that call
+    /// fails for a non-auth reason, so a hiccup never blanks the whole detail view.
     /// </summary>
-    private static LinkedItem MapParentWorkItem(AdoWorkItemRelationDTO relation)
+    private async Task<List<AdoLinkedWorkItem>> ResolveLinkedWorkItemsAsync(
+        string accessToken, string organization, string project, AdoWorkItemDTO workItem, CancellationToken ct)
     {
-        var id = relation.Url.Split('/').LastOrDefault() ?? relation.Url;
-        return new LinkedItem { Id = id, Title = $"Work item {id}", Type = "WorkItem", Url = relation.Url };
+        var linked = (workItem.Relations ?? [])
+            .Select(r => (Relation: MapRelationKind(r.Rel, r.Url), Id: ExtractWorkItemId(r.Url)))
+            .Where(r => r.Relation is not null && r.Id is not null)
+            .Select(r => (Relation: r.Relation!.Value, Id: r.Id!.Value))
+            .DistinctBy(r => (r.Relation, r.Id))
+            .ToList();
+        if (linked.Count == 0)
+        {
+            return [];
+        }
+
+        var details = new Dictionary<int, AdoWorkItemDTO>();
+        try
+        {
+            var fetched = await adoClient.GetWorkItemsBatchAsync(accessToken, organization, project, [.. linked.Select(l => l.Id).Distinct()], ct);
+            foreach (var item in fetched ?? [])
+            {
+                details[item.Id] = item;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !IsUnauthorized(ex))
+        {
+            logger.LogDebug(ex, "[ADO] Could not resolve linked work items of {WorkItemId}; showing ids only", workItem.Id);
+        }
+
+        return [.. linked
+            .OrderBy(l => l.Relation)
+            .Select(l =>
+            {
+                details.TryGetValue(l.Id, out var linkedItem);
+                var linkedProject = linkedItem?.Fields.TeamProject ?? project;
+                return new AdoLinkedWorkItem
+                {
+                    Id = l.Id.ToString(),
+                    Title = linkedItem?.Fields.Title ?? $"Work item {l.Id}",
+                    Type = linkedItem?.Fields.WorkItemType ?? string.Empty,
+                    ItemType = Enum.Parse<GeneratedItemType>(MapWorkItemType(linkedItem?.Fields.WorkItemType).ToString()),
+                    State = linkedItem?.Fields.State ?? string.Empty,
+                    Url = $"https://dev.azure.com/{organization}/{Uri.EscapeDataString(linkedProject)}/_workitems/edit/{l.Id}",
+                    Relation = l.Relation
+                };
+            })];
     }
+
+    private static AdoLinkRelation? MapRelationKind(string rel, string url) => rel switch
+    {
+        "System.LinkTypes.Hierarchy-Reverse" => AdoLinkRelation.Parent,
+        "System.LinkTypes.Hierarchy-Forward" => AdoLinkRelation.Child,
+        "System.LinkTypes.Related" => AdoLinkRelation.Related,
+        // Duplicate, dependency, tested-by... — any other link to a work item in the same organization.
+        // Remote links point to another organization, so their ids would not resolve here.
+        _ when !rel.Contains(".Remote.", StringComparison.Ordinal)
+               && url.Contains("/_apis/wit/workItems/", StringComparison.OrdinalIgnoreCase) => AdoLinkRelation.Other,
+        _ => null
+    };
+
+    private static int? ExtractWorkItemId(string url) =>
+        int.TryParse(url.Split('/').LastOrDefault(), out var id) ? id : null;
 
     public async Task<IReadOnlyList<InboxItemChange>> SyncWorkItemsAsync(
         long userId,
@@ -456,15 +515,21 @@ public class AdoService(
         var newItems = new List<InboxItem>();
         var newItemKeys = new HashSet<string>();
         var updatedItems = new List<InboxItem>();
+        var hasSilentUpdates = false;
 
         foreach (var workItem in workItems)
         {
             var key = workItem.Id.ToString();
             if (existingByKey.TryGetValue(key, out var existing))
             {
-                if (UpdateExistingWorkItem(existing, workItem, profile))
+                switch (UpdateExistingWorkItem(existing, workItem, profile))
                 {
-                    updatedItems.Add(existing);
+                    case WorkItemUpdate.Meaningful:
+                        updatedItems.Add(existing);
+                        break;
+                    case WorkItemUpdate.ActivityOnly:
+                        hasSilentUpdates = true;
+                        break;
                 }
             }
             else if (newItemKeys.Add(key))
@@ -482,7 +547,7 @@ public class AdoService(
             await inboxItemRepository.AddRangeAsync(newItems);
         }
 
-        if (newItems.Count > 0 || updatedItems.Count > 0)
+        if (newItems.Count > 0 || updatedItems.Count > 0 || hasSilentUpdates)
         {
             await inboxItemRepository.SaveChangesAsync();
         }
@@ -578,7 +643,7 @@ public class AdoService(
             : $"{organization}/{project}";
     }
 
-    private static bool UpdateExistingWorkItem(InboxItem existing, AdoWorkItemDTO workItem, AdoProfile profile)
+    private static WorkItemUpdate UpdateExistingWorkItem(InboxItem existing, AdoWorkItemDTO workItem, AdoProfile profile)
     {
         var isClosed = IsClosedWorkItem(workItem);
         var wasClosed = existing.State.IsClosed;
@@ -592,27 +657,63 @@ public class AdoService(
         var reasonChanged = existing.Reason != newReason;
         var scopeChanged = ScopeChanged(existing, workItem, profile.Organization);
 
-        if (!hasActivityChange && !closedStateChanged && !reasonChanged && !scopeChanged)
+        var newCommentCount = workItem.Fields.CommentCount ?? existing.CommentCount;
+        var commentsChanged = existing.CommentCount != newCommentCount;
+        var titleChanged = existing.Title != workItem.Fields.Title;
+        var newType = MapWorkItemType(workItem.Fields.WorkItemType);
+        var typeChanged = existing.Type != newType;
+        // ChangedDate alone also moves when a link (e.g. a GitHub PR) is attached, so it is not
+        // proof of real activity — only the tracked values below re-open a handled item.
+        var meaningfulChange = titleChanged || commentsChanged || closedStateChanged || reasonChanged || scopeChanged;
+
+        if (!hasActivityChange && !meaningfulChange && !typeChanged)
         {
-            return false;
+            return WorkItemUpdate.None;
         }
 
+        existing.Type = newType;
         existing.Scope = BuildWorkItemScope(profile.Organization, workItem);
         existing.Title = workItem.Fields.Title;
+        existing.CommentCount = newCommentCount;
         existing.ActivityAt = workItem.Fields.ChangedDate ?? existing.ActivityAt;
         existing.UpdatedAt = DateTimeOffset.UtcNow;
         existing.State.IsClosed = isClosed;
         existing.Reason = newReason;
+        if (!meaningfulChange)
+        {
+            return WorkItemUpdate.ActivityOnly;
+        }
+
         if (closedStateChanged && isClosed)
         {
             existing.State.IsDone = true;
         }
-        else if (hasActivityChange || closedStateChanged)
+        else
         {
             existing.State.IsDone = false;
         }
 
-        return true;
+        return WorkItemUpdate.Meaningful;
+    }
+
+    /// <summary>Maps ADO's process-specific <c>System.WorkItemType</c> to <see cref="ItemType"/>; unknown kinds stay generic <see cref="ItemType.WorkItem"/>.</summary>
+    internal static ItemType MapWorkItemType(string? workItemType) =>
+        workItemType?.Trim().ToLowerInvariant() switch
+        {
+            "bug" => ItemType.Bug,
+            "task" => ItemType.Task,
+            "user story" or "product backlog item" => ItemType.UserStory,
+            "feature" => ItemType.Feature,
+            "epic" => ItemType.Epic,
+            _ => ItemType.WorkItem
+        };
+
+    private enum WorkItemUpdate
+    {
+        None,
+        /// <summary>Only ChangedDate moved (e.g. a link was attached): persisted silently, no event, stays done.</summary>
+        ActivityOnly,
+        Meaningful
     }
 
     private static InboxItem CreateWorkItem(AdoProfile profile, string organization, AdoWorkItemDTO workItem)
@@ -622,11 +723,12 @@ public class AdoService(
         {
             InboxId = profile.UserId,
             Source = ItemSource.Ado,
-            Type = ItemType.WorkItem,
+            Type = MapWorkItemType(workItem.Fields.WorkItemType),
             ExternalId = workItem.Id.ToString(),
             Scope = BuildWorkItemScope(organization, workItem),
             Title = workItem.Fields.Title,
             Reason = InferWorkItemReason(workItem, profile),
+            CommentCount = workItem.Fields.CommentCount ?? 0,
             ActivityAt = workItem.Fields.ChangedDate ?? DateTimeOffset.UtcNow,
             CreatedAt = workItem.Fields.CreatedDate ?? DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow,

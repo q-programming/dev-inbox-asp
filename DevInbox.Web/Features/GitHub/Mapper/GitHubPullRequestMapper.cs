@@ -16,7 +16,7 @@ namespace DevInbox.Web.Features.GitHub.Mapper;
 public partial class GitHubPullRequestMapper
 {
     [MapProperty(nameof(GitHubGraphQLPullRequestNodeDTO.Repository) + "." + nameof(GitHubGraphQLRepositoryDTO.NameWithOwner), nameof(GitHubPullRequestDTO.RepositoryFullName))]
-    [MapProperty(nameof(GitHubGraphQLPullRequestNodeDTO.Comments) + "." + nameof(GitHubGraphQLTotalCountDTO.TotalCount), nameof(GitHubPullRequestDTO.CommentsCount))]
+    [MapProperty(nameof(GitHubGraphQLPullRequestNodeDTO.TotalCommentCount), nameof(GitHubPullRequestDTO.CommentsCount))]
     [MapProperty(nameof(GitHubGraphQLPullRequestNodeDTO.Id), nameof(GitHubPullRequestDTO.NodeId))]
     [MapProperty(nameof(GitHubGraphQLPullRequestNodeDTO.Labels), nameof(GitHubPullRequestDTO.Labels))]
     [MapProperty(nameof(GitHubGraphQLPullRequestNodeDTO.ReviewRequests), nameof(GitHubPullRequestDTO.RequestedReviewers))]
@@ -142,8 +142,15 @@ public partial class GitHubPullRequestMapper
 
         if (node.Reviews is not null)
         {
-            reviewers.AddRange(node.Reviews.Nodes
-                .Where(r => r.Author is not null && !string.Equals(r.State, "DISMISSED", StringComparison.OrdinalIgnoreCase))
+            // GitHub returns reviews chronologically; later entries overwrite earlier ones per login.
+            var latestByLogin = new Dictionary<string, GitHubGraphQLReviewDTO>(StringComparer.OrdinalIgnoreCase);
+            foreach (var review in node.Reviews.Nodes.Where(r => r.Author is not null))
+            {
+                latestByLogin[review.Author!.Login] = review;
+            }
+
+            reviewers.AddRange(latestByLogin.Values
+                .Where(r => !string.Equals(r.State, "DISMISSED", StringComparison.OrdinalIgnoreCase))
                 .Select(r => new PullRequestReviewer
                 {
                     Reviewer = MapAuthor(r.Author),

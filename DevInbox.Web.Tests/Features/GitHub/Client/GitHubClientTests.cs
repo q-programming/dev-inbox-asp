@@ -227,6 +227,35 @@ public class GitHubClientTests
         Assert.Equal(["alice"], result.Single().Assignees);
     }
 
+    [Fact(DisplayName = "GetPullRequestsInvolvingUserAsync should count conversation comments, inline review-thread comments and submitted reviews")]
+    public async Task ShouldSumAllCommentKindsIntoCommentsCountAsync()
+    {
+        var prJson = BuildPrJson(1, "octocat/hello-world")
+            .Replace(
+                "\"comments\": { \"totalCount\": 0 }",
+                "\"comments\": { \"totalCount\": 2 }, "
+                + "\"reviewThreads\": { \"nodes\": [ { \"comments\": { \"totalCount\": 3 } }, { \"comments\": { \"totalCount\": 1 } } ] }, "
+                + "\"submittedReviews\": { \"totalCount\": 2 }");
+        _mockHttp.When(HttpMethod.Post, GraphQlEndpoint)
+            .Respond("application/json", BuildSearchResponseJson([prJson], hasNextPage: false, endCursor: null));
+
+        var result = await _client.GetPullRequestsInvolvingUserAsync(AccessToken, "is:pr");
+
+        Assert.Equal(8, result.Single().CommentsCount);
+    }
+
+    [Fact(DisplayName = "GetPullRequestsInvolvingUserAsync should fall back to the conversation comment count when review data is absent")]
+    public async Task ShouldFallBackToConversationCommentsAsync()
+    {
+        var prJson = BuildPrJson(1, "octocat/hello-world");
+        _mockHttp.When(HttpMethod.Post, GraphQlEndpoint)
+            .Respond("application/json", BuildSearchResponseJson([prJson], hasNextPage: false, endCursor: null));
+
+        var result = await _client.GetPullRequestsInvolvingUserAsync(AccessToken, "is:pr");
+
+        Assert.Equal(0, result.Single().CommentsCount);
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------

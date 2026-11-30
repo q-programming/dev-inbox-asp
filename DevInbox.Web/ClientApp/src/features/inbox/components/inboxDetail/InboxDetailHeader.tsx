@@ -8,14 +8,16 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import Box from '@mui/material/Box';
 import Divider from '@mui/material/Divider';
 import IconButton from '@mui/material/IconButton';
+import Link from '@mui/material/Link';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 
-import { InboxItemDetail, IntegrationType, ItemSource } from '@api';
+import { InboxItemDetail, IntegrationType, ItemSource, ItemType } from '@api';
 import { useInboxStore } from '@feature/inbox/store/inbox.store';
 import { translateItemType } from '@feature/inbox/utils/reason';
 import { useNoteModalStore } from '@feature/notes/store/noteModal.store';
 import IntegrationIcon from '@shared/components/integrationIcon/IntegrationIcon';
+import ItemTypeIcon, { hasItemTypeIcon } from '@shared/components/itemTypeIcon/ItemTypeIcon';
 import { useMemo } from 'react';
 import {
   useMarkInboxItemDoneMutation,
@@ -26,6 +28,10 @@ interface IInboxDetailHeader {
   details: InboxItemDetail;
   /** Link to the item on its origin platform (e.g. GitHub PR URL, ADO work item URL). Each source-specific detail component knows where to find it. */
   url?: string;
+  /** Source-system id (e.g. ADO work item number) shown next to the title as "#id". */
+  identifier?: string | number;
+  /** When set (e.g. ADO organisation), replaces the item type label next to the integration icon. */
+  origin?: string;
 }
 
 const SOURCE_INTEGRATION: Partial<Record<ItemSource, IntegrationType | string>> = {
@@ -40,7 +46,7 @@ const SOURCE_INTEGRATION: Partial<Record<ItemSource, IntegrationType | string>> 
  * Rendered by each source-specific detail component (GithubDetail/AdoDetail/NoteDetail)
  * so it can supply the origin `url`, which lives on the nested `github`/`ado`/`note` DTO.
  */
-const InboxDetailHeader = ({ details, url }: IInboxDetailHeader) => {
+const InboxDetailHeader = ({ details, url, identifier, origin }: IInboxDetailHeader) => {
   const { closeItem } = useInboxStore();
   const openNoteModal = useNoteModalStore((state) => state.open);
   const markAsDone = useMarkInboxItemDoneMutation();
@@ -60,13 +66,19 @@ const InboxDetailHeader = ({ details, url }: IInboxDetailHeader) => {
     if (!details.id) {
       return;
     }
-    saveInboxItem.mutate({ itemId: details.id, isSaved: !details.isSaved, itemTitle: details.title });
+    saveInboxItem.mutate({
+      itemId: details.id,
+      isSaved: !details.isSaved,
+      itemTitle: details.title,
+    });
   };
 
   const integration = useMemo(
     () => (details.source ? (SOURCE_INTEGRATION[details.source] ?? '') : ''),
     [details.source],
   );
+
+  const showTypeIcon = details.itemType !== ItemType.Note && hasItemTypeIcon(details.itemType);
 
   return (
     <>
@@ -88,12 +100,12 @@ const InboxDetailHeader = ({ details, url }: IInboxDetailHeader) => {
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
           <IntegrationIcon integration={integration} size={18} />
           <Typography
-            data-testid="inbox-detail-item-type-label"
-            data-item-type={details.itemType}
+            data-testid={origin ? 'inbox-detail-origin' : 'inbox-detail-item-type-label'}
+            data-item-type={origin ? undefined : details.itemType}
             variant="overline"
             sx={{ color: 'text.secondary', fontWeight: 700, letterSpacing: 1 }}
           >
-            {translateItemType(details.itemType)}
+            {origin ?? translateItemType(details.itemType)}
           </Typography>
         </Stack>
 
@@ -167,9 +179,30 @@ const InboxDetailHeader = ({ details, url }: IInboxDetailHeader) => {
           pt: 2,
         }}
       >
-        <Typography data-testid="inbox-detail-title" variant="h5" sx={{ fontWeight: 700 }}>
-          {details.title}
-        </Typography>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          {showTypeIcon && <ItemTypeIcon itemType={details.itemType} size={22} />}
+          {!!identifier && (
+            <Typography
+              data-testid="inbox-detail-identifier"
+              variant="h6"
+              color="text.secondary"
+              sx={{ fontWeight: 400 }}
+              {...(url && {
+                component: Link,
+                color: 'primary',
+                underline: 'hover',
+                href: url,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+              })}
+            >
+              #{identifier}
+            </Typography>
+          )}
+          <Typography data-testid="inbox-detail-title" variant="h5" sx={{ fontWeight: 700 }}>
+            {details.title}
+          </Typography>
+        </Stack>
       </Box>
     </>
   );

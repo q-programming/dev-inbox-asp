@@ -91,6 +91,23 @@ public sealed class GitHubGraphQLPullRequestNodeDTO
     [JsonPropertyName("comments")]
     public GitHubGraphQLTotalCountDTO Comments { get; set; } = new();
 
+    [JsonPropertyName("reviewThreads")]
+    public GitHubGraphQLReviewThreadCountsDTO? ReviewThreads { get; set; }
+
+    [JsonPropertyName("submittedReviews")]
+    public GitHubGraphQLTotalCountDTO? SubmittedReviews { get; set; }
+
+    /// <summary>
+    /// Conversation comments plus inline review-thread comments (replies included) plus submitted
+    /// reviews — <c>comments.totalCount</c> alone misses review activity, so it never moved when
+    /// a reviewer commented inline.
+    /// </summary>
+    [JsonIgnore]
+    public int TotalCommentCount =>
+        Comments.TotalCount
+        + (ReviewThreads?.Nodes.Sum(t => t.Comments.TotalCount) ?? 0)
+        + (SubmittedReviews?.TotalCount ?? 0);
+
     [JsonPropertyName("labels")]
     public GitHubGraphQLLabelConnectionDTO? Labels { get; set; }
 
@@ -102,6 +119,18 @@ public sealed class GitHubGraphQLPullRequestNodeDTO
 
     [JsonPropertyName("assignees")]
     public GitHubGraphQLAssigneeConnectionDTO? Assignees { get; set; }
+}
+
+public sealed class GitHubGraphQLReviewThreadCountsDTO
+{
+    [JsonPropertyName("nodes")]
+    public List<GitHubGraphQLReviewThreadCountDTO> Nodes { get; set; } = [];
+}
+
+public sealed class GitHubGraphQLReviewThreadCountDTO
+{
+    [JsonPropertyName("comments")]
+    public GitHubGraphQLTotalCountDTO Comments { get; set; } = new();
 }
 
 public sealed class GitHubGraphQLAssigneeConnectionDTO

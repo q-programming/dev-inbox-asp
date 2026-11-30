@@ -38,6 +38,16 @@ internal static class GitHubGraphQlQueries
           comments {
             totalCount
           }
+          reviewThreads(first: 100) {
+            nodes {
+              comments {
+                totalCount
+              }
+            }
+          }
+          submittedReviews: reviews {
+            totalCount
+          }
           labels(first: 20) {
             nodes {
               name
