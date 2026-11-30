@@ -1062,6 +1062,8 @@ components:
       properties:
         workItemId:
           type: string
+        organization:
+          type: string
         project:
           type: string
         title:
@@ -1102,10 +1104,40 @@ components:
             type: string
         parent:
           $ref: "#/components/schemas/LinkedItem"
+        linkedWorkItems:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdoLinkedWorkItem"
         comments:
           type: array
           items:
             $ref: "#/components/schemas/CommentPreview"
+
+    AdoLinkRelation:
+      type: string
+      enum:
+        - parent
+        - child
+        - related
+        - other
+    AdoLinkedWorkItem:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        type:
+          type: string
+        itemType:
+          $ref: "#/components/schemas/ItemType"
+        state:
+          type: string
+        url:
+          type: string
+        relation:
+          $ref: "#/components/schemas/AdoLinkRelation"
 
     NoteDetail:
       type: object
@@ -1230,7 +1262,7 @@ components:
 
     ItemType:
       type: string
-      enum: [PR, Issue, WorkItem, Note]
+      enum: [PR, Issue, WorkItem, Note, Bug, Task, UserStory, Feature, Epic]
 
     ItemStatus:
       type: string

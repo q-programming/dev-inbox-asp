@@ -1,6 +1,7 @@
-import { InboxItemSummary, IntegrationType, ItemSource } from "@api";
+import { InboxItemSummary, IntegrationType, ItemSource, ItemType } from "@api";
 import ListItemIcon from "@mui/material/ListItemIcon";
 import IntegrationIcon from "@shared/components/integrationIcon/IntegrationIcon";
+import ItemTypeIcon, { hasItemTypeIcon } from "@shared/components/itemTypeIcon/ItemTypeIcon";
 import { useMemo } from "react";
 
 interface IInboxItemIcon {
@@ -31,10 +32,14 @@ const InboxItemIcon = ({ item }: IInboxItemIcon) => {
                 mt: 0.25,
             }}
         >
-            <IntegrationIcon
-                integration={integration}
-                size={16}
-            />
+            {item.itemType !== ItemType.Note && hasItemTypeIcon(item.itemType) ? (
+                <ItemTypeIcon itemType={item.itemType} size={16} />
+            ) : (
+                <IntegrationIcon
+                    integration={integration}
+                    size={16}
+                />
+            )}
         </ListItemIcon>
     );
 };

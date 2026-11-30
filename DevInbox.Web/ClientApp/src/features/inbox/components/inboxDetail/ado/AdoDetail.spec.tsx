@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { screen } from '@testing-library/react';
-import type { InboxItemDetail } from '@api';
+import { AdoLinkRelation, ItemType, type InboxItemDetail } from '@api';
 import { renderWithProviders } from '@test/renderWithProviders';
 import AdoDetail from './AdoDetail';
 import { makeInboxItemDetail } from '../inboxDetail.testUtils';
@@ -33,15 +33,15 @@ describe('AdoDetail', () => {
     expect(screen.queryByTitle('Open item')).toBeNull();
   });
 
-  it('renders work item type and id when present', () => {
+  it('renders the work item id in the title and no type text', () => {
     const details = makeInboxItemDetail({
       ado: { workItemType: 'Bug', workItemId: '789' },
     });
 
     renderWithProviders(<AdoDetail details={details} />);
 
-    expect(screen.getByText('Bug')).toBeInTheDocument();
-    expect(screen.getByText('#789')).toBeInTheDocument();
+    expect(screen.getByTestId('inbox-detail-identifier')).toHaveTextContent('#789');
+    expect(screen.queryByText('Bug')).toBeNull();
   });
 
   it('does not render work item type or id when absent', () => {
@@ -71,7 +71,7 @@ describe('AdoDetail', () => {
   );
 
   it.each([
-    { area: 'Team\\Area', expectedArea: 'Team\\Area' },
+    { area: 'Team\\Area', expectedArea: 'TeamArea' },
     { area: undefined, expectedArea: undefined },
   ])('renders area "$expectedArea" when area is $area', ({ area, expectedArea }) => {
     const details = makeInboxItemDetail({ ado: { area } });
@@ -99,6 +99,38 @@ describe('AdoDetail', () => {
     renderWithProviders(<AdoDetail details={details} />);
 
     expect(screen.queryByTestId('ado-detail-reason-chip')).toBeNull();
+  });
+
+  it('renders linked work items with relation, title and state', () => {
+    const details = makeInboxItemDetail({
+      ado: {
+        linkedWorkItems: [
+          {
+            id: '662',
+            title: 'Azure DevOps Integration',
+            type: 'Epic',
+            itemType: ItemType.Epic,
+            state: 'Active',
+            url: 'https://dev.azure.com/o/p/_workitems/edit/662',
+            relation: AdoLinkRelation.Parent,
+          },
+        ],
+      },
+    });
+
+    renderWithProviders(<AdoDetail details={details} />);
+
+    const linked = screen.getByTestId('ado-detail-linked-item');
+    expect(screen.getByTestId('ado-detail-linked-items')).toHaveTextContent('Parent');
+    expect(linked).toHaveTextContent('#662 Azure DevOps Integration');
+    expect(linked).toHaveTextContent('Active');
+    expect(linked.querySelector('[data-item-type="Epic"]')).not.toBeNull();
+  });
+
+  it('does not render link sections when there are no links', () => {
+    renderWithProviders(<AdoDetail details={makeInboxItemDetail({ ado: {} })} />);
+
+    expect(screen.queryByTestId('ado-detail-linked-items')).toBeNull();
   });
 
   it('renders the description when present', () => {

@@ -39,9 +39,24 @@ public enum ItemSource
     Other
 }
 
+/// <summary>
+/// Persisted by name (string column), so members are safe to add. <see cref="WorkItem"/> is both the
+/// generic/unknown work item type and the umbrella filter value that matches every ADO work item kind
+/// (see <see cref="ItemTypeExtensions.Expand"/>).
+/// </summary>
 public enum ItemType
 {
-    PR, Issue, WorkItem, Note
+    PR, Issue, WorkItem, Note, Bug, Task, UserStory, Feature, Epic
+}
+
+public static class ItemTypeExtensions
+{
+    private static readonly ItemType[] WorkItemTypes =
+        [ItemType.WorkItem, ItemType.Bug, ItemType.Task, ItemType.UserStory, ItemType.Feature, ItemType.Epic];
+
+    /// <summary>The concrete stored types a filter value stands for: <see cref="ItemType.WorkItem"/> means any work item kind.</summary>
+    public static IReadOnlyCollection<ItemType> Expand(this ItemType type) =>
+        type == ItemType.WorkItem ? WorkItemTypes : [type];
 }
 public enum InboxReason
 {

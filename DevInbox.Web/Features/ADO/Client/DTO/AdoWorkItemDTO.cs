@@ -98,6 +98,10 @@ public sealed class AdoWorkItemFieldsDTO
     [JsonPropertyName("System.ChangedDate")]
     public DateTimeOffset? ChangedDate { get; set; }
 
+    /// <summary>Number of discussion comments; unlike <c>ChangedDate</c> it doesn't move when a link is attached.</summary>
+    [JsonPropertyName("System.CommentCount")]
+    public int? CommentCount { get; set; }
+
     /// <summary>
     /// Only requested/populated for the single-work-item detail fetch (<c>GetWorkItemDetailAsync</c>)
     /// — the batch endpoint's fixed <see cref="AdoClient"/> field list omits it to keep the sync's

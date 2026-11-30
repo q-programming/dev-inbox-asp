@@ -66,6 +66,22 @@ describe('InboxDetailHeader', () => {
 
       expect(screen.queryByTestId('inbox-detail-open-btn')).toBeNull();
     });
+
+    it('renders the identifier as a new-tab link to the origin item when a url is given', () => {
+      renderWithProviders(
+        <InboxDetailHeader details={makeDetails()} url="https://example.com/item/1" identifier={774} />,
+      );
+
+      const identifier = screen.getByTestId('inbox-detail-identifier');
+      expect(identifier.getAttribute('href')).toBe('https://example.com/item/1');
+      expect(identifier.getAttribute('target')).toBe('_blank');
+    });
+
+    it('renders the identifier as plain text when there is no url', () => {
+      renderWithProviders(<InboxDetailHeader details={makeDetails()} identifier={774} />);
+
+      expect(screen.getByTestId('inbox-detail-identifier').getAttribute('href')).toBeNull();
+    });
   });
 
   describe('action state titles', () => {
@@ -262,7 +278,20 @@ describe('InboxDetailHeader', () => {
     it('does not render an integration icon when source is missing', () => {
       renderWithProviders(<InboxDetailHeader details={makeDetails({ source: undefined })} />);
 
-      expect(screen.queryByRole('img')).toBeNull();
+      expect(screen.queryByAltText('Ado')).toBeNull();
+      expect(screen.queryByAltText('Github')).toBeNull();
+      expect(screen.queryByAltText('note')).toBeNull();
+    });
+
+    it('shows the item type icon next to the title but not for notes', () => {
+      const { unmount } = renderWithProviders(
+        <InboxDetailHeader details={makeDetails({ itemType: ItemType.Bug })} />,
+      );
+      expect(screen.getByTestId('item-type-icon').getAttribute('data-item-type')).toBe(ItemType.Bug);
+      unmount();
+
+      renderWithProviders(<InboxDetailHeader details={makeDetails({ itemType: ItemType.Note })} />);
+      expect(screen.queryByTestId('item-type-icon')).toBeNull();
     });
   });
 });
