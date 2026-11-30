@@ -66,6 +66,22 @@ describe('InboxDetailHeader', () => {
 
       expect(screen.queryByTestId('inbox-detail-open-btn')).toBeNull();
     });
+
+    it('renders the identifier as a new-tab link to the origin item when a url is given', () => {
+      renderWithProviders(
+        <InboxDetailHeader details={makeDetails()} url="https://example.com/item/1" identifier={774} />,
+      );
+
+      const identifier = screen.getByTestId('inbox-detail-identifier');
+      expect(identifier.getAttribute('href')).toBe('https://example.com/item/1');
+      expect(identifier.getAttribute('target')).toBe('_blank');
+    });
+
+    it('renders the identifier as plain text when there is no url', () => {
+      renderWithProviders(<InboxDetailHeader details={makeDetails()} identifier={774} />);
+
+      expect(screen.getByTestId('inbox-detail-identifier').getAttribute('href')).toBeNull();
+    });
   });
 
   describe('action state titles', () => {

@@ -8,6 +8,7 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import Box from '@mui/material/Box';
 import Divider from '@mui/material/Divider';
 import IconButton from '@mui/material/IconButton';
+import Link from '@mui/material/Link';
 import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 
@@ -186,6 +187,14 @@ const InboxDetailHeader = ({ details, url, identifier, origin }: IInboxDetailHea
               variant="h6"
               color="text.secondary"
               sx={{ fontWeight: 400 }}
+              {...(url && {
+                component: Link,
+                color: 'primary',
+                underline: 'hover',
+                href: url,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+              })}
             >
               #{identifier}
             </Typography>
