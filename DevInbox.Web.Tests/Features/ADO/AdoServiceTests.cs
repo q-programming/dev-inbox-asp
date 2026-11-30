@@ -5,17 +5,41 @@ using DevInbox.Web.Features.ADO.Client.DTO;
 using DevInbox.Web.Features.ADO.Config;
 using DevInbox.Web.Features.ADO.Domain;
 using DevInbox.Web.Features.Inbox.Domain;
+using AdoLinkRelation = DevInbox.Web.Infrastructure.OpenApi.Generated.AdoLinkRelation;
 using DomainIntegrationStatus = DevInbox.Web.Features.Sync.Domain.IntegrationStatus;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 
 namespace DevInbox.Web.Tests.Features.ADO;
 
-/// <summary>Tests for <see cref="AdoService.GetDetailsAsync"/> — fetching full work item / pull request details for the inbox detail view.</summary>
+/// <summary>Tests for <see cref="AdoService"/> — work item / pull request details and the work item sync.</summary>
 public class AdoServiceTests
 {
     private const long UserId = 42;
     private const string Pat = "ado_pat_123";
+    private const string Organization = "contoso";
+    private const string Project = "Alpha";
+    private const string Repository = "alpha-service";
+    private const string ProjectScope = $"{Organization}/{Project}";
+    private const string OrganizationScopePrefix = $"{Organization}/";
+    private const int WorkItemId = 501;
+    private const string Title = "Implement inbox sync retry policy";
+    private const string UserEmail = "jane@contoso.com";
+    private const string UserName = "Jane Doe";
+
+    private static readonly DateTimeOffset StoredActivityAt = new(2026, 1, 10, 9, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset IncomingChangedAt = new(2026, 1, 20, 9, 0, 0, TimeSpan.Zero);
+
+    private static class RelationType
+    {
+        public const string Parent = "System.LinkTypes.Hierarchy-Reverse";
+        public const string Child = "System.LinkTypes.Hierarchy-Forward";
+        public const string Related = "System.LinkTypes.Related";
+        public const string Duplicate = "System.LinkTypes.Duplicate-Forward";
+        public const string RemoteRelated = "System.LinkTypes.Remote.Related";
+        public const string Artifact = "ArtifactLink";
+        public const string Attachment = "AttachedFile";
+    }
 
     private readonly IAdoProfileRepository _profileRepository;
     private readonly IInboxItemRepository _inboxItemRepository;
@@ -34,38 +58,26 @@ public class AdoServiceTests
             Options.Create(new AdoOptions()),
             Substitute.For<ILogger<AdoService>>());
 
-        _profileRepository.GetByUserIdAndOrganizationAsync(UserId, "contoso").Returns(new AdoProfile
-        {
-            UserId = UserId,
-            Organization = "contoso",
-            AdoUserId = "ado-user-1",
-            AdoLogin = "Jane Doe",
-            AccessToken = Pat,
-            Status = DomainIntegrationStatus.Active
-        });
+        _profileRepository.GetByUserIdAndOrganizationAsync(UserId, Organization).Returns(CreateProfile(UserId));
     }
+
+    // -------------------------------------------------------------------------
+    // GetDetailsAsync
+    // -------------------------------------------------------------------------
 
     [Fact(DisplayName = "GetDetailsAsync should fetch and map a work item's full details, including description, parent and comments")]
     public async Task GetDetailsAsyncShouldReturnWorkItemDetailsAsync()
     {
-        var item = new InboxItem
+        var item = CreateWorkItemInboxItem(id: 1);
+        ArrangeWorkItemDetail(new AdoWorkItemDTO
         {
-            Id = 1,
-            InboxId = UserId,
-            Type = ItemType.WorkItem,
-            Scope = "contoso/Alpha",
-            ExternalId = "501"
-        };
-
-        _adoClient.GetWorkItemDetailAsync(Pat, "contoso", 501, Arg.Any<CancellationToken>()).Returns(new AdoWorkItemDTO
-        {
-            Id = 501,
+            Id = WorkItemId,
             Fields = new AdoWorkItemFieldsDTO
             {
-                Title = "Implement inbox sync retry policy",
+                Title = Title,
                 WorkItemType = "User Story",
                 State = "Active",
-                TeamProject = "Alpha",
+                TeamProject = Project,
                 AreaPath = "Alpha\\Backend",
                 Tags = "backend; sync",
                 Description = "Full work item description",
@@ -75,18 +87,23 @@ public class AdoServiceTests
                 CreatedDate = new DateTimeOffset(2026, 1, 10, 9, 0, 0, TimeSpan.Zero),
                 ChangedDate = new DateTimeOffset(2026, 1, 14, 15, 30, 0, TimeSpan.Zero)
             },
-            Relations = [new AdoWorkItemRelationDTO { Rel = "System.LinkTypes.Hierarchy-Reverse", Url = "https://dev.azure.com/contoso/_apis/wit/workitems/400" }]
+            Relations = [Relation(RelationType.Parent, WorkItemApiUrl(400))]
         });
-        _adoClient.GetWorkItemCommentsAsync(Pat, "contoso", "Alpha", 501, Arg.Any<CancellationToken>()).Returns(
+        _adoClient.GetWorkItemCommentsAsync(Pat, Organization, Project, WorkItemId, Arg.Any<CancellationToken>()).Returns(
         [
-            new AdoWorkItemCommentDTO { Text = "Looks good", CreatedBy = new AdoIdentityRefDTO { DisplayName = "Jane Smith" }, CreatedDate = new DateTimeOffset(2026, 1, 13, 0, 0, 0, TimeSpan.Zero) }
+            new AdoWorkItemCommentDTO
+            {
+                Text = "Looks good",
+                CreatedBy = new AdoIdentityRefDTO { DisplayName = "Jane Smith" },
+                CreatedDate = new DateTimeOffset(2026, 1, 13, 0, 0, 0, TimeSpan.Zero)
+            }
         ]);
 
         var result = await _service.GetDetailsAsync(item, CancellationToken.None);
 
         Assert.Equal("501", result.WorkItemId);
-        Assert.Equal("Alpha", result.Project);
-        Assert.Equal("Implement inbox sync retry policy", result.Title);
+        Assert.Equal(Project, result.Project);
+        Assert.Equal(Title, result.Title);
         Assert.Equal("User Story", result.WorkItemType);
         Assert.Equal("Active", result.State);
         Assert.Equal("Full work item description", result.Description);
@@ -98,34 +115,72 @@ public class AdoServiceTests
         Assert.Contains("sync", result.Tags);
         Assert.NotNull(result.Parent);
         Assert.Equal("400", result.Parent.Id);
-        Assert.Equal("https://dev.azure.com/contoso/Alpha/_workitems/edit/501", result.Url);
+        Assert.Equal($"https://dev.azure.com/{Organization}/{Project}/_workitems/edit/{WorkItemId}", result.Url);
         Assert.Single(result.Comments);
         Assert.Equal("Looks good", result.Comments[0].Body);
         Assert.Equal("Jane Smith", result.Comments[0].Author.DisplayName);
     }
 
+    [Fact(DisplayName = "GetDetailsAsync should resolve parent/child/related/other work item links, skipping remote, artifact and attachment links")]
+    public async Task GetDetailsAsyncShouldMapLinkedWorkItemsAndIgnoreArtifactLinksAsync()
+    {
+        var item = CreateWorkItemInboxItem(id: 3);
+        ArrangeWorkItemDetail(new AdoWorkItemDTO
+        {
+            Id = WorkItemId,
+            Fields = new AdoWorkItemFieldsDTO { Title = "Item", TeamProject = Project },
+            Relations =
+            [
+                Relation(RelationType.Parent, WorkItemApiUrl(400)),
+                Relation(RelationType.Child, WorkItemApiUrl(510)),
+                Relation(RelationType.Related, WorkItemApiUrl(520)),
+                Relation(RelationType.Duplicate, WorkItemApiUrl(530)),
+                Relation(RelationType.RemoteRelated, WorkItemApiUrl(540, organization: "other")),
+                Relation(RelationType.Artifact, "vstfs:///GitHub/PullRequest/8c1f%2F42"),
+                Relation(RelationType.Attachment, "https://example.com/file")
+            ]
+        });
+        _adoClient.GetWorkItemCommentsAsync(Pat, Organization, Project, WorkItemId, Arg.Any<CancellationToken>()).Returns([]);
+        _adoClient.GetWorkItemsBatchAsync(Pat, Organization, Project, Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<CancellationToken>()).Returns(
+        [
+            new AdoWorkItemDTO { Id = 400, Fields = new AdoWorkItemFieldsDTO { Title = "Epic", WorkItemType = "Epic", State = "Active", TeamProject = Project } },
+            new AdoWorkItemDTO { Id = 510, Fields = new AdoWorkItemFieldsDTO { Title = "Task", WorkItemType = "Task", State = "New", TeamProject = Project } }
+        ]);
+
+        var result = await _service.GetDetailsAsync(item, CancellationToken.None);
+
+        Assert.Equal(["400", "510", "520", "530"], result.LinkedWorkItems.Select(l => l.Id));
+        Assert.Equal(
+            [AdoLinkRelation.Parent, AdoLinkRelation.Child, AdoLinkRelation.Related, AdoLinkRelation.Other],
+            result.LinkedWorkItems.Select(l => l.Relation));
+        Assert.Equal("Epic", result.LinkedWorkItems.First().Title);
+        Assert.Equal("Work item 530", result.LinkedWorkItems.Last().Title);
+        Assert.Equal("Epic", result.Parent!.Title);
+    }
+
     [Fact(DisplayName = "GetDetailsAsync should fetch and map a pull request's full details, filtering out system-generated thread comments")]
     public async Task GetDetailsAsyncShouldReturnPullRequestDetailsAsync()
     {
+        const int pullRequestId = 2101;
         var item = new InboxItem
         {
             Id = 2,
             InboxId = UserId,
             Type = ItemType.PR,
-            Scope = "contoso/Alpha/alpha-service",
-            ExternalId = "2101"
+            Scope = $"{ProjectScope}/{Repository}",
+            ExternalId = pullRequestId.ToString()
         };
 
-        _adoClient.GetPullRequestDetailAsync(Pat, "contoso", "Alpha", "alpha-service", 2101, Arg.Any<CancellationToken>()).Returns(new AdoPullRequestDTO
+        _adoClient.GetPullRequestDetailAsync(Pat, Organization, Project, Repository, pullRequestId, Arg.Any<CancellationToken>()).Returns(new AdoPullRequestDTO
         {
-            PullRequestId = 2101,
+            PullRequestId = pullRequestId,
             Title = "Add ADO organization discovery",
             Status = "active",
             Description = "Adds discovery + probe logic for multi-org support.",
             CreationDate = new DateTimeOffset(2026, 1, 13, 10, 0, 0, TimeSpan.Zero),
             CreatedBy = new AdoIdentityRefDTO { DisplayName = "John Doe", UniqueName = "john@doe.com" }
         });
-        _adoClient.GetPullRequestThreadsAsync(Pat, "contoso", "Alpha", "alpha-service", 2101, Arg.Any<CancellationToken>()).Returns(
+        _adoClient.GetPullRequestThreadsAsync(Pat, Organization, Project, Repository, pullRequestId, Arg.Any<CancellationToken>()).Returns(
         [
             new AdoPullRequestThreadDTO
             {
@@ -140,57 +195,28 @@ public class AdoServiceTests
         var result = await _service.GetDetailsAsync(item, CancellationToken.None);
 
         Assert.Equal("2101", result.WorkItemId);
-        Assert.Equal("Alpha", result.Project);
+        Assert.Equal(Project, result.Project);
         Assert.Equal("Add ADO organization discovery", result.Title);
         Assert.Equal("Pull Request", result.WorkItemType);
         Assert.Equal("active", result.State);
         Assert.Equal("Adds discovery + probe logic for multi-org support.", result.Description);
-        Assert.Equal("alpha-service", result.Area);
+        Assert.Equal(Repository, result.Area);
         Assert.Equal("John Doe", result.AssignedTo.DisplayName);
-        Assert.Equal("https://dev.azure.com/contoso/Alpha/_git/alpha-service/pullrequest/2101", result.Url);
+        Assert.Equal($"https://dev.azure.com/{Organization}/{Project}/_git/{Repository}/pullrequest/{pullRequestId}", result.Url);
         Assert.Single(result.Comments);
         Assert.Equal("LGTM", result.Comments[0].Body);
-    }
-
-    [Fact(DisplayName = "SyncWorkItemsAsync should mark the profile invalid when a project call is rejected with 401 (e.g. missing scope)")]
-    public async Task SyncWorkItemsAsyncShouldMarkProfileInvalidOnAuthorizationFailureAsync()
-    {
-        const long userId = 9;
-        var profile = new AdoProfile
-        {
-            UserId = userId,
-            Organization = "contoso",
-            AdoUserId = "ado-user-1",
-            AdoLogin = "Jane Doe",
-            AccessToken = Pat,
-            Status = DomainIntegrationStatus.Active
-        };
-        _profileRepository.GetAllByUserIdAsync(userId).Returns(new List<AdoProfile> { profile });
-        _adoClient.GetProjectsAsync(Pat, "contoso", Arg.Any<CancellationToken>())
-            .Returns([new AdoProjectDTO { Id = "proj-1", Name = "Alpha" }]);
-        _adoClient.QueryWorkItemIdsAsync(Pat, "contoso", "Alpha", Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns([]);
-        _adoClient.GetWorkItemsBatchAsync(Pat, "contoso", "Alpha", Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<CancellationToken>())
-            .Returns([]);
-        _adoClient.GetPullRequestsAsync(Pat, "contoso", "Alpha", Arg.Any<AdoPullRequestSearchStatus>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
-            .Returns<Task<IReadOnlyList<AdoPullRequestDTO>>>(_ => throw new AdoAuthorizationException(System.Net.HttpStatusCode.Unauthorized, "pullrequests", "missing vso.code scope"));
-
-        await _service.SyncWorkItemsAsync(userId, updatedSince: null);
-
-        Assert.Equal(DomainIntegrationStatus.Invalid, profile.Status);
-        await _profileRepository.Received().UpdateAsync(profile);
     }
 
     [Fact(DisplayName = "GetDetailsAsync should mark the profile invalid and throw ForbiddenException when Azure DevOps rejects the token")]
     public async Task GetDetailsAsyncShouldMarkProfileInvalidOnAuthorizationFailureAsync()
     {
-        var item = new InboxItem { Id = 4, InboxId = UserId, Type = ItemType.WorkItem, Scope = "contoso/Alpha", ExternalId = "501" };
-        _adoClient.GetWorkItemDetailAsync(Pat, "contoso", 501, Arg.Any<CancellationToken>())
+        var item = CreateWorkItemInboxItem(id: 4);
+        _adoClient.GetWorkItemDetailAsync(Pat, Organization, WorkItemId, Arg.Any<CancellationToken>())
             .Returns<Task<AdoWorkItemDTO>>(_ => throw new AdoAuthorizationException(System.Net.HttpStatusCode.Forbidden, "workitems", "missing vso.work scope"));
 
         await Assert.ThrowsAsync<ForbiddenException>(() => _service.GetDetailsAsync(item, CancellationToken.None));
 
-        var profile = await _profileRepository.GetByUserIdAndOrganizationAsync(UserId, "contoso");
+        var profile = await _profileRepository.GetByUserIdAndOrganizationAsync(UserId, Organization);
         Assert.Equal(DomainIntegrationStatus.Invalid, profile!.Status);
     }
 
@@ -203,6 +229,24 @@ public class AdoServiceTests
     }
 
     // -------------------------------------------------------------------------
+    // SyncWorkItemsAsync — authorization
+    // -------------------------------------------------------------------------
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should mark the profile invalid when a project call is rejected with 401 (e.g. missing scope)")]
+    public async Task SyncWorkItemsAsyncShouldMarkProfileInvalidOnAuthorizationFailureAsync()
+    {
+        const long userId = 9;
+        var profile = ArrangeSync(userId, workItemIds: []);
+        _adoClient.GetPullRequestsAsync(Pat, Organization, Project, Arg.Any<AdoPullRequestSearchStatus>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
+            .Returns<Task<IReadOnlyList<AdoPullRequestDTO>>>(_ => throw new AdoAuthorizationException(System.Net.HttpStatusCode.Unauthorized, "pullrequests", "missing vso.code scope"));
+
+        await _service.SyncWorkItemsAsync(userId, updatedSince: null);
+
+        Assert.Equal(DomainIntegrationStatus.Invalid, profile.Status);
+        await _profileRepository.Received().UpdateAsync(profile);
+    }
+
+    // -------------------------------------------------------------------------
     // SyncWorkItemsAsync — Reason re-evaluation on already-synced work items
     // -------------------------------------------------------------------------
 
@@ -210,59 +254,10 @@ public class AdoServiceTests
     public async Task SyncWorkItemsAsyncShouldUpdateReasonWhenUserBecomesAssigneeAsync()
     {
         const long userId = 7;
-        var profile = new AdoProfile
-        {
-            UserId = userId,
-            Organization = "contoso",
-            AdoUserId = "ado-user-1",
-            AdoEmail = "jane@contoso.com",
-            AdoLogin = "Jane Doe",
-            AccessToken = Pat,
-            Status = DomainIntegrationStatus.Active
-        };
-        _profileRepository.GetAllByUserIdAsync(userId).Returns(new List<AdoProfile> { profile });
-
-        _adoClient.GetProjectsAsync(Pat, "contoso", Arg.Any<CancellationToken>())
-            .Returns([new AdoProjectDTO { Id = "proj-1", Name = "Alpha" }]);
-        _adoClient.QueryWorkItemIdsAsync(Pat, "contoso", "Alpha", Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns([501]);
-
-        // The work item is now assigned to the same user (Jane) who originally only authored it —
-        // AssignedTo should take priority over CreatedBy (see InferWorkItemReason).
-        var workItem = new AdoWorkItemDTO
-        {
-            Id = 501,
-            Fields = new AdoWorkItemFieldsDTO
-            {
-                Title = "Implement inbox sync retry policy",
-                State = "Active",
-                TeamProject = "Alpha",
-                AssignedTo = new AdoIdentityRefDTO { DisplayName = "Jane Doe", UniqueName = "jane@contoso.com" },
-                CreatedBy = new AdoIdentityRefDTO { DisplayName = "Jane Doe", UniqueName = "jane@contoso.com" },
-                ChangedDate = new DateTimeOffset(2026, 1, 20, 9, 0, 0, TimeSpan.Zero)
-            }
-        };
-        _adoClient.GetWorkItemsBatchAsync(Pat, "contoso", "Alpha", Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<CancellationToken>())
-            .Returns([workItem]);
-        _adoClient.GetPullRequestsAsync(Pat, "contoso", "Alpha", Arg.Any<AdoPullRequestSearchStatus>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
-            .Returns(new List<AdoPullRequestDTO>());
-
-        // Simulate a previously-synced row that was created back when the user only authored the
-        // item (no assignment yet) — Reason is stale "Authored" and must flip to "Assigned".
-        var existing = new InboxItem
-        {
-            InboxId = userId,
-            Source = ItemSource.Ado,
-            Type = ItemType.WorkItem,
-            Scope = "contoso/Alpha",
-            ExternalId = "501",
-            Title = "Implement inbox sync retry policy",
-            Reason = InboxReason.Authored,
-            ActivityAt = new DateTimeOffset(2026, 1, 10, 9, 0, 0, TimeSpan.Zero),
-            State = new InboxItemState { IsDone = false, IsClosed = false }
-        };
-        _inboxItemRepository.GetExistingItemsByScopePrefixAsync(userId, ItemSource.Ado, ItemType.WorkItem, "contoso/", Arg.Any<IReadOnlyCollection<string>>())
-            .Returns(new List<InboxItem> { existing });
+        ArrangeSync(userId);
+        // AssignedTo takes priority over CreatedBy (see InferWorkItemReason).
+        ArrangeIncomingWorkItem(MakeFields(createdBy: AssignedToJane()));
+        var existing = ArrangeExistingWorkItem(userId, reason: InboxReason.Authored);
 
         await _service.SyncWorkItemsAsync(userId);
 
@@ -275,55 +270,9 @@ public class AdoServiceTests
     public async Task SyncWorkItemsAsyncShouldNotUpdateWhenReasonUnchangedAndNoOtherActivityAsync()
     {
         const long userId = 8;
-        var profile = new AdoProfile
-        {
-            UserId = userId,
-            Organization = "contoso",
-            AdoUserId = "ado-user-1",
-            AdoEmail = "jane@contoso.com",
-            AdoLogin = "Jane Doe",
-            AccessToken = Pat,
-            Status = DomainIntegrationStatus.Active
-        };
-        _profileRepository.GetAllByUserIdAsync(userId).Returns(new List<AdoProfile> { profile });
-
-        _adoClient.GetProjectsAsync(Pat, "contoso", Arg.Any<CancellationToken>())
-            .Returns([new AdoProjectDTO { Id = "proj-1", Name = "Alpha" }]);
-        _adoClient.QueryWorkItemIdsAsync(Pat, "contoso", "Alpha", Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns([501]);
-
-        var unchangedDate = new DateTimeOffset(2026, 1, 10, 9, 0, 0, TimeSpan.Zero);
-        var workItem = new AdoWorkItemDTO
-        {
-            Id = 501,
-            Fields = new AdoWorkItemFieldsDTO
-            {
-                Title = "Implement inbox sync retry policy",
-                State = "Active",
-                TeamProject = "Alpha",
-                AssignedTo = new AdoIdentityRefDTO { DisplayName = "Jane Doe", UniqueName = "jane@contoso.com" },
-                ChangedDate = unchangedDate
-            }
-        };
-        _adoClient.GetWorkItemsBatchAsync(Pat, "contoso", "Alpha", Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<CancellationToken>())
-            .Returns([workItem]);
-        _adoClient.GetPullRequestsAsync(Pat, "contoso", "Alpha", Arg.Any<AdoPullRequestSearchStatus>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
-            .Returns(new List<AdoPullRequestDTO>());
-
-        var existing = new InboxItem
-        {
-            InboxId = userId,
-            Source = ItemSource.Ado,
-            Type = ItemType.WorkItem,
-            Scope = "contoso/Alpha",
-            ExternalId = "501",
-            Title = "Implement inbox sync retry policy",
-            Reason = InboxReason.Assigned,
-            ActivityAt = unchangedDate,
-            State = new InboxItemState { IsDone = false, IsClosed = false }
-        };
-        _inboxItemRepository.GetExistingItemsByScopePrefixAsync(userId, ItemSource.Ado, ItemType.WorkItem, "contoso/", Arg.Any<IReadOnlyCollection<string>>())
-            .Returns(new List<InboxItem> { existing });
+        ArrangeSync(userId);
+        ArrangeIncomingWorkItem(MakeFields(changedAt: StoredActivityAt));
+        var existing = ArrangeExistingWorkItem(userId);
 
         await _service.SyncWorkItemsAsync(userId);
 
@@ -331,64 +280,92 @@ public class AdoServiceTests
         await _inboxItemRepository.DidNotReceive().SaveChangesAsync();
     }
 
+    // -------------------------------------------------------------------------
+    // SyncWorkItemsAsync — "to do" marker (done items only reopen on real activity)
+    // -------------------------------------------------------------------------
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should keep a done work item done when only ChangedDate moved (e.g. a GitHub link was attached)")]
+    public async Task SyncWorkItemsAsyncShouldKeepDoneWhenOnlyChangedDateMovedAsync()
+    {
+        var existing = await SyncExistingWorkItemAsync(10, MakeFields(commentCount: 2), storedCommentCount: 2);
+
+        Assert.True(existing.State.IsDone);
+        Assert.Equal(IncomingChangedAt, existing.ActivityAt);
+        await _inboxItemRepository.Received(1).SaveChangesAsync();
+        await _inboxItemRepository.DidNotReceive().SyncAttachedNotesStateAsync(Arg.Any<IEnumerable<InboxItem>>());
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should reopen a done work item when its comment count increased")]
+    public async Task SyncWorkItemsAsyncShouldReopenWhenCommentCountIncreasedAsync()
+    {
+        var existing = await SyncExistingWorkItemAsync(11, MakeFields(commentCount: 3), storedCommentCount: 2);
+
+        Assert.False(existing.State.IsDone);
+        Assert.Equal(3, existing.CommentCount);
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should reopen a done work item when its title changed")]
+    public async Task SyncWorkItemsAsyncShouldReopenWhenTitleChangedAsync()
+    {
+        var existing = await SyncExistingWorkItemAsync(12, MakeFields(title: "Renamed item", commentCount: 2), storedCommentCount: 2);
+
+        Assert.False(existing.State.IsDone);
+        Assert.Equal("Renamed item", existing.Title);
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should mark a work item closed and done when it was closed in ADO")]
+    public async Task SyncWorkItemsAsyncShouldMarkDoneWhenClosedAsync()
+    {
+        var existing = await SyncExistingWorkItemAsync(13, MakeFields(state: "Closed", commentCount: 2), storedCommentCount: 2, startDone: false);
+
+        Assert.True(existing.State.IsClosed);
+        Assert.True(existing.State.IsDone);
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should correct the stored type of an existing generic work item without reopening it")]
+    public async Task SyncWorkItemsAsyncShouldCorrectStoredTypeSilentlyAsync()
+    {
+        var existing = await SyncExistingWorkItemAsync(15, MakeFields(workItemType: "Bug", commentCount: 2), storedCommentCount: 2);
+
+        Assert.Equal(ItemType.Bug, existing.Type);
+        Assert.True(existing.State.IsDone);
+        await _inboxItemRepository.Received(1).SaveChangesAsync();
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should create a new work item with its comment count and not-done state")]
+    public async Task SyncWorkItemsAsyncShouldCreateNewWorkItemWithCommentCountAsync()
+    {
+        const long userId = 14;
+        ArrangeSync(userId);
+        ArrangeIncomingWorkItem(MakeFields(title: "Brand new", workItemType: "User Story", commentCount: 4));
+        _inboxItemRepository.GetExistingItemsByScopePrefixAsync(userId, ItemSource.Ado, ItemType.WorkItem, OrganizationScopePrefix, Arg.Any<IReadOnlyCollection<string>>())
+            .Returns(new List<InboxItem>());
+        IEnumerable<InboxItem>? added = null;
+        await _inboxItemRepository.AddRangeAsync(Arg.Do<IEnumerable<InboxItem>>(items => added = items.ToList()));
+
+        await _service.SyncWorkItemsAsync(userId);
+
+        var created = Assert.Single(added!);
+        Assert.Equal(4, created.CommentCount);
+        Assert.Equal(ItemType.UserStory, created.Type);
+        Assert.False(created.State.IsDone);
+    }
+
+    // -------------------------------------------------------------------------
+    // SyncWorkItemsAsync — scope (area path) changes
+    // -------------------------------------------------------------------------
+
     [Fact(DisplayName = "SyncWorkItemsAsync should update an existing work item's scope in place when it moves to another team")]
     public async Task SyncWorkItemsAsyncShouldUpdateScopeWhenWorkItemMovedAsync()
     {
         const long userId = 9;
-        var profile = new AdoProfile
-        {
-            UserId = userId,
-            Organization = "contoso",
-            AdoUserId = "ado-user-1",
-            AdoEmail = "jane@contoso.com",
-            AdoLogin = "Jane Doe",
-            AccessToken = Pat,
-            Status = DomainIntegrationStatus.Active
-        };
-        _profileRepository.GetAllByUserIdAsync(userId).Returns(new List<AdoProfile> { profile });
-
-        _adoClient.GetProjectsAsync(Pat, "contoso", Arg.Any<CancellationToken>())
-            .Returns([new AdoProjectDTO { Id = "proj-1", Name = "Alpha" }]);
-        _adoClient.QueryWorkItemIdsAsync(Pat, "contoso", "Alpha", Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns([501]);
-
-        var unchangedDate = new DateTimeOffset(2026, 1, 10, 9, 0, 0, TimeSpan.Zero);
-        var workItem = new AdoWorkItemDTO
-        {
-            Id = 501,
-            Fields = new AdoWorkItemFieldsDTO
-            {
-                Title = "Implement inbox sync retry policy",
-                State = "Active",
-                TeamProject = "Alpha",
-                AreaPath = "Alpha\\Backend\\Sync",
-                AssignedTo = new AdoIdentityRefDTO { DisplayName = "Jane Doe", UniqueName = "jane@contoso.com" },
-                ChangedDate = unchangedDate
-            }
-        };
-        _adoClient.GetWorkItemsBatchAsync(Pat, "contoso", "Alpha", Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<CancellationToken>())
-            .Returns([workItem]);
-        _adoClient.GetPullRequestsAsync(Pat, "contoso", "Alpha", Arg.Any<AdoPullRequestSearchStatus>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
-            .Returns(new List<AdoPullRequestDTO>());
-
-        var existing = new InboxItem
-        {
-            InboxId = userId,
-            Source = ItemSource.Ado,
-            Type = ItemType.WorkItem,
-            Scope = "contoso/Alpha",
-            ExternalId = "501",
-            Title = "Implement inbox sync retry policy",
-            Reason = InboxReason.Assigned,
-            ActivityAt = unchangedDate,
-            State = new InboxItemState { IsDone = false, IsClosed = false }
-        };
-        _inboxItemRepository.GetExistingItemsByScopePrefixAsync(userId, ItemSource.Ado, ItemType.WorkItem, "contoso/", Arg.Any<IReadOnlyCollection<string>>())
-            .Returns(new List<InboxItem> { existing });
+        ArrangeSync(userId);
+        ArrangeIncomingWorkItem(MakeFields(areaPath: "Alpha\\Backend\\Sync", changedAt: StoredActivityAt));
+        var existing = ArrangeExistingWorkItem(userId);
 
         await _service.SyncWorkItemsAsync(userId);
 
-        Assert.Equal("contoso/Alpha/Backend", existing.Scope);
+        Assert.Equal($"{ProjectScope}/Backend", existing.Scope);
         await _inboxItemRepository.Received(1).SaveChangesAsync();
         await _inboxItemRepository.DidNotReceive().AddRangeAsync(Arg.Any<IEnumerable<InboxItem>>());
     }
@@ -397,87 +374,26 @@ public class AdoServiceTests
     public async Task SyncWorkItemsAsyncShouldUseProjectScopeWhenWorkItemMovedToRootAsync()
     {
         const long userId = 10;
-        var profile = new AdoProfile
-        {
-            UserId = userId,
-            Organization = "contoso",
-            AdoUserId = "ado-user-1",
-            AdoEmail = "jane@contoso.com",
-            AdoLogin = "Jane Doe",
-            AccessToken = Pat,
-            Status = DomainIntegrationStatus.Active
-        };
-        _profileRepository.GetAllByUserIdAsync(userId).Returns(new List<AdoProfile> { profile });
-        _adoClient.GetProjectsAsync(Pat, "contoso", Arg.Any<CancellationToken>())
-            .Returns([new AdoProjectDTO { Id = "proj-1", Name = "Alpha" }]);
-        _adoClient.QueryWorkItemIdsAsync(Pat, "contoso", "Alpha", Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns([501]);
-
-        var unchangedDate = new DateTimeOffset(2026, 1, 10, 9, 0, 0, TimeSpan.Zero);
-        var workItem = new AdoWorkItemDTO
-        {
-            Id = 501,
-            Fields = new AdoWorkItemFieldsDTO
-            {
-                Title = "Implement inbox sync retry policy",
-                State = "Active",
-                TeamProject = "Alpha",
-                AreaPath = "Alpha",
-                AssignedTo = new AdoIdentityRefDTO { DisplayName = "Jane Doe", UniqueName = "jane@contoso.com" },
-                ChangedDate = unchangedDate
-            }
-        };
-        _adoClient.GetWorkItemsBatchAsync(Pat, "contoso", "Alpha", Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<CancellationToken>())
-            .Returns([workItem]);
-        _adoClient.GetPullRequestsAsync(Pat, "contoso", "Alpha", Arg.Any<AdoPullRequestSearchStatus>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
-            .Returns(new List<AdoPullRequestDTO>());
-
-        var existing = new InboxItem
-        {
-            InboxId = userId,
-            Source = ItemSource.Ado,
-            Type = ItemType.WorkItem,
-            Scope = "contoso/Alpha/Backend",
-            ExternalId = "501",
-            Title = "Implement inbox sync retry policy",
-            Reason = InboxReason.Assigned,
-            ActivityAt = unchangedDate,
-            State = new InboxItemState { IsDone = false, IsClosed = false }
-        };
-        _inboxItemRepository.GetExistingItemsByScopePrefixAsync(userId, ItemSource.Ado, ItemType.WorkItem, "contoso/", Arg.Any<IReadOnlyCollection<string>>())
-            .Returns(new List<InboxItem> { existing });
+        ArrangeSync(userId);
+        ArrangeIncomingWorkItem(MakeFields(areaPath: Project, changedAt: StoredActivityAt));
+        var existing = ArrangeExistingWorkItem(userId, scope: $"{ProjectScope}/Backend");
 
         await _service.SyncWorkItemsAsync(userId);
 
-        Assert.Equal("contoso/Alpha", existing.Scope);
+        Assert.Equal(ProjectScope, existing.Scope);
         await _inboxItemRepository.Received(1).SaveChangesAsync();
     }
+
+    // -------------------------------------------------------------------------
+    // SyncWorkItemsAsync — pull request search window
+    // -------------------------------------------------------------------------
 
     [Fact(DisplayName = "SyncWorkItemsAsync should bound an incremental sync's pull request search to Active + recently-closed, never an unbounded full-history search")]
     public async Task SyncWorkItemsAsyncShouldBoundIncrementalPullRequestSearchAsync()
     {
         const long userId = 9;
         var lastSync = new DateTimeOffset(2026, 1, 15, 9, 0, 0, TimeSpan.Zero);
-        var profile = new AdoProfile
-        {
-            UserId = userId,
-            Organization = "contoso",
-            AdoUserId = "ado-user-1",
-            AdoEmail = "jane@contoso.com",
-            AdoLogin = "Jane Doe",
-            AccessToken = Pat,
-            Status = DomainIntegrationStatus.Active
-        };
-        _profileRepository.GetAllByUserIdAsync(userId).Returns(new List<AdoProfile> { profile });
-
-        _adoClient.GetProjectsAsync(Pat, "contoso", Arg.Any<CancellationToken>())
-            .Returns([new AdoProjectDTO { Id = "proj-1", Name = "Alpha" }]);
-        _adoClient.QueryWorkItemIdsAsync(Pat, "contoso", "Alpha", Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns([]);
-        _adoClient.GetWorkItemsBatchAsync(Pat, "contoso", "Alpha", Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<CancellationToken>())
-            .Returns([]);
-        _adoClient.GetPullRequestsAsync(Pat, "contoso", "Alpha", Arg.Any<AdoPullRequestSearchStatus>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
-            .Returns(new List<AdoPullRequestDTO>());
+        ArrangeSync(userId, workItemIds: []);
         _inboxItemRepository.GetExistingItemsAsync(userId, ItemSource.Ado, ItemType.PR, Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<IReadOnlyCollection<string>>())
             .Returns(new List<InboxItem>());
 
@@ -486,13 +402,124 @@ public class AdoServiceTests
 
         // Active is always searched unbounded (no closedSince).
         await _adoClient.Received().GetPullRequestsAsync(
-            Pat, "contoso", "Alpha", AdoPullRequestSearchStatus.Active, Arg.Any<string?>(), Arg.Any<string?>(), closedSince: null, Arg.Any<CancellationToken>());
+            Pat, Organization, Project, AdoPullRequestSearchStatus.Active, Arg.Any<string?>(), Arg.Any<string?>(), closedSince: null, Arg.Any<CancellationToken>());
 
         // The "all statuses" search must be bounded to closed-since-last-sync — never an unbounded
         // full-history call — so an incremental sync doesn't re-fetch every PR ever closed.
         await _adoClient.Received().GetPullRequestsAsync(
-            Pat, "contoso", "Alpha", AdoPullRequestSearchStatus.All, Arg.Any<string?>(), Arg.Any<string?>(), closedSince: lastSync, Arg.Any<CancellationToken>());
+            Pat, Organization, Project, AdoPullRequestSearchStatus.All, Arg.Any<string?>(), Arg.Any<string?>(), closedSince: lastSync, Arg.Any<CancellationToken>());
         await _adoClient.DidNotReceive().GetPullRequestsAsync(
-            Pat, "contoso", "Alpha", AdoPullRequestSearchStatus.All, Arg.Any<string?>(), Arg.Any<string?>(), closedSince: null, Arg.Any<CancellationToken>());
+            Pat, Organization, Project, AdoPullRequestSearchStatus.All, Arg.Any<string?>(), Arg.Any<string?>(), closedSince: null, Arg.Any<CancellationToken>());
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private static AdoProfile CreateProfile(long userId) => new()
+    {
+        UserId = userId,
+        Organization = Organization,
+        AdoUserId = "ado-user-1",
+        AdoEmail = UserEmail,
+        AdoLogin = UserName,
+        AccessToken = Pat,
+        Status = DomainIntegrationStatus.Active
+    };
+
+    private static AdoIdentityRefDTO AssignedToJane() => new() { DisplayName = UserName, UniqueName = UserEmail };
+
+    private static AdoWorkItemRelationDTO Relation(string rel, string url) => new() { Rel = rel, Url = url };
+
+    private static string WorkItemApiUrl(int id, string organization = Organization) =>
+        $"https://dev.azure.com/{organization}/_apis/wit/workItems/{id}";
+
+    private static InboxItem CreateWorkItemInboxItem(long id) => new()
+    {
+        Id = id,
+        InboxId = UserId,
+        Type = ItemType.WorkItem,
+        Scope = ProjectScope,
+        ExternalId = WorkItemId.ToString()
+    };
+
+    /// <summary>Incoming work item fields assigned to the current user; every argument overrides one field.</summary>
+    private static AdoWorkItemFieldsDTO MakeFields(
+        string title = Title,
+        string state = "Active",
+        string? workItemType = null,
+        string areaPath = Project,
+        int? commentCount = null,
+        DateTimeOffset? changedAt = null,
+        AdoIdentityRefDTO? createdBy = null) => new()
+    {
+        Title = title,
+        State = state,
+        WorkItemType = workItemType,
+        TeamProject = Project,
+        AreaPath = areaPath,
+        AssignedTo = AssignedToJane(),
+        CreatedBy = createdBy,
+        CommentCount = commentCount,
+        ChangedDate = changedAt ?? IncomingChangedAt
+    };
+
+    private void ArrangeWorkItemDetail(AdoWorkItemDTO workItem) =>
+        _adoClient.GetWorkItemDetailAsync(Pat, Organization, WorkItemId, Arg.Any<CancellationToken>()).Returns(workItem);
+
+    /// <summary>Registers an active profile with one project and no pull requests; the project's work item query returns <paramref name="workItemIds"/> (default: just <see cref="WorkItemId"/>).</summary>
+    private AdoProfile ArrangeSync(long userId, int[]? workItemIds = null)
+    {
+        var profile = CreateProfile(userId);
+        _profileRepository.GetAllByUserIdAsync(userId).Returns(new List<AdoProfile> { profile });
+        _adoClient.GetProjectsAsync(Pat, Organization, Arg.Any<CancellationToken>())
+            .Returns([new AdoProjectDTO { Id = "proj-1", Name = Project }]);
+        _adoClient.QueryWorkItemIdsAsync(Pat, Organization, Project, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(workItemIds ?? [WorkItemId]);
+        _adoClient.GetWorkItemsBatchAsync(Pat, Organization, Project, Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<CancellationToken>())
+            .Returns([]);
+        _adoClient.GetPullRequestsAsync(Pat, Organization, Project, Arg.Any<AdoPullRequestSearchStatus>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
+            .Returns(new List<AdoPullRequestDTO>());
+        return profile;
+    }
+
+    private void ArrangeIncomingWorkItem(AdoWorkItemFieldsDTO fields) =>
+        _adoClient.GetWorkItemsBatchAsync(Pat, Organization, Project, Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<CancellationToken>())
+            .Returns([new AdoWorkItemDTO { Id = WorkItemId, Fields = fields }]);
+
+    /// <summary>Registers (and returns) the already-synced inbox row for <see cref="WorkItemId"/>.</summary>
+    private InboxItem ArrangeExistingWorkItem(
+        long userId,
+        InboxReason reason = InboxReason.Assigned,
+        string scope = ProjectScope,
+        bool isDone = false,
+        long commentCount = 0)
+    {
+        var existing = new InboxItem
+        {
+            InboxId = userId,
+            Source = ItemSource.Ado,
+            Type = ItemType.WorkItem,
+            Scope = scope,
+            ExternalId = WorkItemId.ToString(),
+            Title = Title,
+            Reason = reason,
+            CommentCount = commentCount,
+            ActivityAt = StoredActivityAt,
+            State = new InboxItemState { IsDone = isDone, IsClosed = false }
+        };
+        _inboxItemRepository.GetExistingItemsByScopePrefixAsync(userId, ItemSource.Ado, ItemType.WorkItem, OrganizationScopePrefix, Arg.Any<IReadOnlyCollection<string>>())
+            .Returns(new List<InboxItem> { existing });
+        return existing;
+    }
+
+    private async Task<InboxItem> SyncExistingWorkItemAsync(long userId, AdoWorkItemFieldsDTO incoming, long storedCommentCount, bool startDone = true)
+    {
+        ArrangeSync(userId);
+        ArrangeIncomingWorkItem(incoming);
+        var existing = ArrangeExistingWorkItem(userId, isDone: startDone, commentCount: storedCommentCount);
+
+        await _service.SyncWorkItemsAsync(userId);
+        return existing;
     }
 }

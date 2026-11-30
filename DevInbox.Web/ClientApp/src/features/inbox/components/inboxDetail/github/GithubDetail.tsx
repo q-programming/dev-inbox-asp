@@ -56,7 +56,12 @@ const GithubDetail = ({ details }: IGithubDetail) => {
         minHeight: 0,
       }}
     >
-      <InboxDetailHeader details={details} url={pr.url} />
+      <InboxDetailHeader
+        details={details}
+        url={pr.url}
+        identifier={pr.pullRequestNumber}
+        origin={pr.repository}
+      />
 
       <Box
         sx={{
@@ -75,16 +80,6 @@ const GithubDetail = ({ details }: IGithubDetail) => {
           spacing={1}
           sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.5 }}
         >
-          {!!pr.repository && (
-            <Typography variant="body2" color="text.secondary">
-              {pr.repository}
-            </Typography>
-          )}
-          {!!pr.pullRequestNumber && (
-            <Typography variant="body2" color="text.secondary">
-              #{pr.pullRequestNumber}
-            </Typography>
-          )}
           {!!details.reason && (
             <Chip
               data-testid="github-detail-reason-chip"

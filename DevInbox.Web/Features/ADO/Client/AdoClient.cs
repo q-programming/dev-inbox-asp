@@ -24,7 +24,8 @@ public class AdoClient(HttpClient client) : IAdoClient, IService
         "System.AssignedTo",
         "System.CreatedBy",
         "System.CreatedDate",
-        "System.ChangedDate"
+        "System.ChangedDate",
+        "System.CommentCount"
     ];
 
     public async Task<AdoConnectionDataDTO> GetConnectionDataAsync(string personalAccessToken, string organization, CancellationToken ct = default)

@@ -46,6 +46,11 @@ describe('reason utilities', () => {
       expect(translateItemType(ItemType.Issue)).toBe('Issue');
       expect(translateItemType(ItemType.WorkItem)).toBe('Work item');
       expect(translateItemType(ItemType.Note)).toBe('Note');
+      expect(translateItemType(ItemType.Bug)).toBe('Bug');
+      expect(translateItemType(ItemType.Task)).toBe('Task');
+      expect(translateItemType(ItemType.UserStory)).toBe('User story');
+      expect(translateItemType(ItemType.Feature)).toBe('Feature');
+      expect(translateItemType(ItemType.Epic)).toBe('Epic');
     });
 
     it('should return an empty string for undefined item types', () => {

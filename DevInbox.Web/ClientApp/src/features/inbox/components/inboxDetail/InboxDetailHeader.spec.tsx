@@ -262,7 +262,20 @@ describe('InboxDetailHeader', () => {
     it('does not render an integration icon when source is missing', () => {
       renderWithProviders(<InboxDetailHeader details={makeDetails({ source: undefined })} />);
 
-      expect(screen.queryByRole('img')).toBeNull();
+      expect(screen.queryByAltText('Ado')).toBeNull();
+      expect(screen.queryByAltText('Github')).toBeNull();
+      expect(screen.queryByAltText('note')).toBeNull();
+    });
+
+    it('shows the item type icon next to the title but not for notes', () => {
+      const { unmount } = renderWithProviders(
+        <InboxDetailHeader details={makeDetails({ itemType: ItemType.Bug })} />,
+      );
+      expect(screen.getByTestId('item-type-icon').getAttribute('data-item-type')).toBe(ItemType.Bug);
+      unmount();
+
+      renderWithProviders(<InboxDetailHeader details={makeDetails({ itemType: ItemType.Note })} />);
+      expect(screen.queryByTestId('item-type-icon')).toBeNull();
     });
   });
 });

@@ -93,6 +93,16 @@ export const translateItemType = (itemType?: ItemType): string => {
       return 'Issue';
     case ItemType.WorkItem:
       return 'Work item';
+    case ItemType.Bug:
+      return 'Bug';
+    case ItemType.Task:
+      return 'Task';
+    case ItemType.UserStory:
+      return 'User story';
+    case ItemType.Feature:
+      return 'Feature';
+    case ItemType.Epic:
+      return 'Epic';
     case ItemType.Note:
       return 'Note';
     default:

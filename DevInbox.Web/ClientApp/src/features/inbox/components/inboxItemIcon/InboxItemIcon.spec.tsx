@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { screen, within } from '@testing-library/react';
-import { IntegrationType, ItemSource, type InboxItemSummary } from '@api';
+import { IntegrationType, ItemSource, ItemType, type InboxItemSummary } from '@api';
 import { renderWithProviders } from '@test/renderWithProviders';
 import InboxItemIcon from './InboxItemIcon';
 
@@ -25,6 +25,21 @@ describe('InboxItemIcon', () => {
 
       expect(icon.getAttribute('alt')).toBe(expectedAlt);
       expect(icon.getAttribute('src')).toContain(`/${expectedAlt}.svg`);
+    });
+  });
+
+  describe('item type icon', () => {
+    it.each([ItemType.Bug, ItemType.PR, ItemType.UserStory])('shows the %s type icon instead of the integration icon', (itemType) => {
+      renderWithProviders(<InboxItemIcon item={makeItem({ sourceType: ItemSource.Ado, itemType })} />);
+
+      expect(within(screen.getByTestId('inbox-item-icon')).getByTestId('item-type-icon')).toBeTruthy();
+    });
+
+    it('keeps the integration icon for notes', () => {
+      renderWithProviders(<InboxItemIcon item={makeItem({ sourceType: ItemSource.Note, itemType: ItemType.Note })} />);
+
+      expect(screen.queryByTestId('item-type-icon')).toBeNull();
+      expect(screen.getByRole('img').getAttribute('alt')).toBe('note');
     });
   });
 

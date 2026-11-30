@@ -1,6 +1,6 @@
 import type { InboxItemSummary } from '@api';
 import { formatRelativeTime } from '@utils/date';
-import { useMemo, useRef } from 'react';
+import { useRef } from 'react';
 
 import ChatBubbleOutlineIcon from '@mui/icons-material/ChatBubbleOutlineOutlined';
 import EditNoteIcon from '@mui/icons-material/EditNote';
@@ -14,7 +14,6 @@ import Typography from '@mui/material/Typography';
 import { Density, ItemType } from '@api';
 import { useInboxStore } from '@feature/inbox/store/inbox.store';
 import useSettingsStore from '@feature/settings/store/settings.store';
-import { useTheme } from '@mui/material';
 import InboxItemBadges from '../inboxItemBadge/InboxItemBadge';
 import InboxItemIcon from '../inboxItemIcon/InboxItemIcon';
 
@@ -53,7 +52,6 @@ const DENSITY_ROW_STYLES: Record<
 const LEADING_GAP = 0.75;
 
 const InboxItem = ({ item }: IInboxItem) => {
-  const theme = useTheme();
   const { openItem, selectedItemId, selectedIds, selectionMode, toggleItemSelected, enterSelectionMode } =
     useInboxStore();
   const density = useSettingsStore((state) => state.density);
@@ -83,28 +81,7 @@ const InboxItem = ({ item }: IInboxItem) => {
     }, LONG_PRESS_MS);
   };
 
-  const type = useMemo(() => {
-    switch (item.itemType) {
-      case ItemType.PR:
-        return (
-          <Box
-            component="img"
-            src={`/git-pull-request.svg`}
-            sx={{
-              width: 16,
-              height: 16,
-              filter: theme.palette.mode === 'dark' ? 'invert(1) brightness(2)' : 'none',
-              opacity: 0.75,
-            }}
-          />
-        );
-      case ItemType.WorkItem:
-      case ItemType.Issue:
-        return '#';  
-      default:
-        return '';
-    }
-  }, [item.itemType]);
+  const type = item.itemType === ItemType.Note ? '' : '#';
 
   return (
     <ListItemButton
