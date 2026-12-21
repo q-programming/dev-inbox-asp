@@ -64,6 +64,40 @@ public class SyncServiceTests
     private static InboxItemChange BuildChange(DomainItemSource source, ItemChangeKind kind = ItemChangeKind.Created) =>
         new(BuildItem(source), kind);
 
+    [Fact(DisplayName = "SynchronizeIntegrations should queue a full follow-up run when requested during a running sync")]
+    public async Task SynchronizeIntegrationsShouldRunFollowUpWhenRequestedDuringRunningSyncAsync()
+    {
+        const long userId = 9001;
+        var inbox = BuildInbox(DateTimeOffset.UtcNow.AddMinutes(-15));
+        inbox.UserId = userId;
+        _inboxService.GetUserInboxAsync(userId).Returns(inbox);
+        var release = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        var calls = 0;
+        _gitHubService.SyncUserPRAsync(userId, Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    started.SetResult();
+                    await release.Task;
+                }
+                return (IReadOnlyList<InboxItemChange>)[];
+            });
+        _adoService.SyncWorkItemsAsync(userId, Arg.Any<DateTimeOffset?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<InboxItemChange>>([]));
+        var service = CreateService();
+
+        var first = service.SynchronizeIntegrations(userId, Email, TriggerType.Login);
+        await started.Task;
+        await service.SynchronizeIntegrations(userId, Email, TriggerType.Manual, forceFullSync: true);
+        release.SetResult();
+        await first;
+
+        Assert.Equal(2, calls);
+        await _adoService.Received(1).SyncWorkItemsAsync(userId, Arg.Any<DateTimeOffset?>(), true, Arg.Any<CancellationToken>());
+    }
+
     [Fact(DisplayName = "SynchronizeIntegrations should return the concatenation of items returned by GitHub and ADO sync")]
     public async Task SynchronizeIntegrationsShouldReturnItemsFromBothIntegrationsAsync()
     {
@@ -130,6 +164,43 @@ public class SyncServiceTests
 
         Assert.Equal(DomainSyncStatus.Failed, inbox.SyncStatus);
         Assert.Empty(result);
+    }
+
+    [Fact(DisplayName = "SynchronizeIntegrations should not advance the sync checkpoint and keep partial items when an integration reports an incomplete sync")]
+    public async Task SynchronizeIntegrationsShouldKeepCheckpointWhenIntegrationIncompleteAsync()
+    {
+        var checkpoint = DateTimeOffset.UtcNow.AddDays(-3);
+        var inbox = BuildInbox(checkpoint);
+        _inboxService.GetUserInboxAsync(UserId).Returns(inbox);
+        var partial = BuildChange(DomainItemSource.Ado);
+        _gitHubService.SyncUserPRAsync(UserId, inbox.LastSyncCompletedAt, Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<InboxItemChange>>([]);
+        _adoService.SyncWorkItemsAsync(UserId, inbox.LastSyncCompletedAt, false, Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<InboxItemChange>>(_ => throw new IntegrationSyncException("token rejected", [partial]));
+        var service = CreateService();
+
+        var result = await service.SynchronizeIntegrations(UserId, Email, TriggerType.Background);
+
+        Assert.Equal(DomainSyncStatus.Failed, inbox.SyncStatus);
+        Assert.Equal(checkpoint, inbox.LastSyncCompletedAt);
+        Assert.Single(result);
+    }
+
+    [Fact(DisplayName = "SynchronizeIntegrations should advance the sync checkpoint when every integration synced")]
+    public async Task SynchronizeIntegrationsShouldAdvanceCheckpointOnSuccessAsync()
+    {
+        var checkpoint = DateTimeOffset.UtcNow.AddDays(-3);
+        var inbox = BuildInbox(checkpoint);
+        _inboxService.GetUserInboxAsync(UserId).Returns(inbox);
+        _gitHubService.SyncUserPRAsync(UserId, inbox.LastSyncCompletedAt, Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<InboxItemChange>>([]);
+        _adoService.SyncWorkItemsAsync(UserId, inbox.LastSyncCompletedAt, false, Arg.Any<CancellationToken>())
+            .Returns<IReadOnlyList<InboxItemChange>>([]);
+        var service = CreateService();
+
+        await service.SynchronizeIntegrations(UserId, Email, TriggerType.Background);
+
+        Assert.True(inbox.LastSyncCompletedAt > checkpoint);
     }
 
     [Fact(DisplayName = "SynchronizeIntegrations should publish SyncFinishedEvent for the user once all integrations are done")]

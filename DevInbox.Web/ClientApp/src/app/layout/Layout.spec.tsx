@@ -8,6 +8,7 @@ import { AppRoute } from '@app/routes';
 import AppLayout from './Layout';
 
 vi.mock('@shared/hooks/useAuthQuery', () => ({
+  authKeys: { me: ['auth', 'me'] },
   useLogoutMutation: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 

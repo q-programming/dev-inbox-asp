@@ -3,10 +3,10 @@ import { Navigate } from 'react-router-dom';
 import useUserStore, { AuthStatus } from '@shared/store/user.store.ts';
 import { useMeQuery } from '@shared/hooks/useAuthQuery.ts';
 import { AppRoute } from '@app/routes';
-import LandingHeader from './landing/LandingHeader';
-import HeroSection from './landing/HeroSection';
-import FeaturesSection from './landing/FeaturesSection';
-import CtaSection from './landing/CtaSection';
+import LandingHeader from '@app/pages/shared/LandingHeader';
+import HeroSection from './components/HeroSection';
+import FeaturesSection from './components/FeaturesSection';
+import CtaSection from './components/CtaSection';
 import Footer from '@app/common/footer/Footer.tsx';
 
 /**

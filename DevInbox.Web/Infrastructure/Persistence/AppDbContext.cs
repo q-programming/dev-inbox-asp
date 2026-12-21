@@ -6,6 +6,7 @@ using DevInbox.Web.Features.Inbox.Domain;
 using DevInbox.Web.Features.Notes.Domain;
 using DevInbox.Web.Features.Settings.Domain;
 using DevInbox.Web.Infrastructure.Security;
+using DevInbox.Web.Features.Sync.Domain;
 
 namespace DevInbox.Web.Infrastructure.Persistence;
 
@@ -41,6 +42,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options, EncryptionServ
         {
             entity.Property(audit => audit.EventType).HasConversion<string>();
         });
+        // Shared base for GitHub/ADO profiles — columns are inlined into each table, no own table.
+        modelBuilder.Ignore<IntegrationProfile>();
         modelBuilder.Entity<GitHubProfile>(entity =>
         {
             entity.Property(profile => profile.AccessToken).HasConversion(encryptedString);

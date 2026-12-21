@@ -18,11 +18,18 @@ public partial class AdoIntegrationMapper
         var dto = MapCore(profile);
         dto.Type = IntegrationType.Ado;
         dto.Status = ResolveStatus(profile);
+        dto.LastSync = Sync.Mapper.SyncMapper.ToSyncResult(profile);
         return dto;
     }
 
     [MapperIgnoreTarget(nameof(IntegrationDto.Type))]
     [MapperIgnoreTarget(nameof(IntegrationDto.Status))]
+    [MapperIgnoreTarget(nameof(IntegrationDto.LastSync))]
+    [MapperIgnoreSource(nameof(Sync.Domain.IntegrationProfile.LastSyncAt))]
+    [MapperIgnoreSource(nameof(Sync.Domain.IntegrationProfile.LastSyncAdded))]
+    [MapperIgnoreSource(nameof(Sync.Domain.IntegrationProfile.LastSyncUpdated))]
+    [MapperIgnoreSource(nameof(Sync.Domain.IntegrationProfile.LastSyncClosed))]
+    [MapperIgnoreSource(nameof(Sync.Domain.IntegrationProfile.LastSyncError))]
     [MapperIgnoreSource(nameof(AdoProfile.AccessToken))]
     [MapperIgnoreSource(nameof(AdoProfile.UserId))]
     [MapperIgnoreSource(nameof(AdoProfile.User))]

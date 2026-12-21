@@ -55,6 +55,7 @@ const navigateWithAlert = (ctx: Parameters<ShortcutAction['run']>[0], label: str
  *
  * s	Save / Unsave	→ 'toggle-save'
  * d	Mark done / not done	→ 'toggle-done'
+ * o	Open item in new tab	→ 'open-item-url'
  * n	Create new note	→ 'new-note'
  *   Plain key, no modifier — Ctrl/Cmd + N is reserved by the browser (new window) and
  *   Ctrl/Cmd + Alt + N clashed with an OS/browser binding.
@@ -197,6 +198,32 @@ export const SHORTCUT_ACTIONS = [
         return;
       }
       ctx.toggleDone(ctx.selectedItemDetails.id, !ctx.selectedItemDetails.isDone, ctx.selectedItemDetails.title);
+    },
+  },
+  {
+    id: 'open-item-url',
+    keys: 'O',
+    label: 'Open item in new tab',
+    description: "Mirrors the detail panel's Open item button — opens the PR / work item on its origin platform",
+    category: 'Item Actions',
+    run: (ctx) => {
+      const details = ctx.selectedItemDetails;
+      let url: string | undefined;
+      switch (details?.source) {
+        case ItemSource.Github:
+          url = details.github?.url;
+          break;
+        case ItemSource.Ado:
+          url = details.ado?.url;
+          break;
+        default:
+          break;
+      }
+      if (!url) {
+        return;
+      }
+      ctx.addAlert({ type: AlertType.INFO, message: 'Opening item in new tab... [ o ]' });
+      window.open(url, '_blank', 'noopener,noreferrer');
     },
   },
   {
@@ -352,4 +379,5 @@ export const GLOBAL_KEY_ACTIONS: Record<string, GlobalKeyBinding> = {
   'k': { id: 'nav-next-item' },
   's': { id: 'toggle-save' },
   'd': { id: 'toggle-done' },
+  'o': { id: 'open-item-url' },
 };

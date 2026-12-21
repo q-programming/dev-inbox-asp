@@ -7,6 +7,7 @@ import { server } from '@test/setupBrowserTests';
 import { createQueryClient } from '@shared/api/queryClient';
 import { authKeys } from '@shared/hooks/useAuthQuery.ts';
 import { inboxKeys } from '@feature/inbox/hooks/useInboxQuery';
+import { heartbeatKeys } from '@feature/inbox/hooks/useInboxHeartBeat';
 import { IntegrationStatus, IntegrationType } from '@api';
 import {
   useConnectIntegrationPatMutation,
@@ -70,6 +71,7 @@ describe('useConnectIntegrationPatMutation', () => {
       expect(otherCalls).toBe(0);
       expect(invalidateQueriesSpy).toHaveBeenCalledWith({ queryKey: authKeys.me });
       expect(invalidateQueriesSpy).toHaveBeenCalledWith({ queryKey: inboxKeys.all });
+      expect(invalidateQueriesSpy).toHaveBeenCalledWith({ queryKey: heartbeatKeys.status });
     },
   );
 

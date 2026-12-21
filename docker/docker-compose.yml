@@ -2,22 +2,24 @@ name: devinbox
 
 services:
   app:
-    build:
-      context: ..
-      dockerfile: Dockerfile
-    image: devinbox:latest
+    image: devinbox:local
     container_name: devinbox-app
     # Lets the container reach a Postgres published on the host (Host=host.docker.internal)
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Corporate TLS inspection (e.g. Zscaler): reuse the host's CA bundle so outbound HTTPS (GitHub/ADO) is trusted
+    volumes:
+      - ${HOST_CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}:/etc/ssl/host-ca.crt:ro
     ports:
       - "${APP_PORT:-8080}:8080"
     environment:
       ASPNETCORE_ENVIRONMENT: Production
+      SSL_CERT_FILE: /etc/ssl/host-ca.crt
       ConnectionStrings__Default: ${CONNECTION_STRING:?set CONNECTION_STRING in docker/.env}
       # EnsureCreated on startup (no EF migrations yet) — only creates the schema on an empty database
       Database__AutoMigrate: "true"
       Jwt__SigningKey: ${JWT_SIGNING_KEY:?set JWT_SIGNING_KEY in docker/.env}
+      Jwt__AccessTokenLifetimeMinutes: ${JWT_LIFETIME_MINUTES:-480}
       Encryption__Password: ${ENCRYPTION_PASSWORD:?set ENCRYPTION_PASSWORD in docker/.env}
       Encryption__Salt: ${ENCRYPTION_SALT:?set ENCRYPTION_SALT in docker/.env}
       GitHub__ClientId: ${GITHUB_CLIENT_ID:?set GITHUB_CLIENT_ID in docker/.env}

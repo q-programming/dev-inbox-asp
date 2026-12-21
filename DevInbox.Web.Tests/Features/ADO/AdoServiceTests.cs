@@ -1,3 +1,4 @@
+using DevInbox.Web.Features.Sync.Domain;
 using DevInbox.Web.Common;
 using DevInbox.Web.Features.ADO;
 using DevInbox.Web.Features.ADO.Client;
@@ -7,6 +8,7 @@ using DevInbox.Web.Features.ADO.Domain;
 using DevInbox.Web.Features.Inbox.Domain;
 using AdoLinkRelation = DevInbox.Web.Infrastructure.OpenApi.Generated.AdoLinkRelation;
 using DomainIntegrationStatus = DevInbox.Web.Features.Sync.Domain.IntegrationStatus;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 
@@ -56,6 +58,7 @@ public class AdoServiceTests
             _inboxItemRepository,
             _adoClient,
             Options.Create(new AdoOptions()),
+            new MemoryCache(new MemoryCacheOptions()),
             Substitute.For<ILogger<AdoService>>());
 
         _profileRepository.GetByUserIdAndOrganizationAsync(UserId, Organization).Returns(CreateProfile(UserId));
@@ -240,10 +243,59 @@ public class AdoServiceTests
         _adoClient.GetPullRequestsAsync(Pat, Organization, Project, Arg.Any<AdoPullRequestSearchStatus>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
             .Returns<Task<IReadOnlyList<AdoPullRequestDTO>>>(_ => throw new AdoAuthorizationException(System.Net.HttpStatusCode.Unauthorized, "pullrequests", "missing vso.code scope"));
 
-        await _service.SyncWorkItemsAsync(userId, updatedSince: null);
+        await Assert.ThrowsAsync<IntegrationSyncException>(() => _service.SyncWorkItemsAsync(userId, updatedSince: null));
 
         Assert.Equal(DomainIntegrationStatus.Invalid, profile.Status);
         await _profileRepository.Received().UpdateAsync(profile);
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should keep the profile active but report an incomplete sync when a project call is forbidden (403)")]
+    public async Task SyncWorkItemsAsyncShouldNotInvalidateProfileOnForbiddenAsync()
+    {
+        const long userId = 9;
+        var profile = ArrangeSync(userId, workItemIds: []);
+        _adoClient.GetPullRequestsAsync(Pat, Organization, Project, Arg.Any<AdoPullRequestSearchStatus>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset?>(), Arg.Any<CancellationToken>())
+            .Returns<Task<IReadOnlyList<AdoPullRequestDTO>>>(_ => throw new AdoAuthorizationException(System.Net.HttpStatusCode.Forbidden, "pullrequests", "missing vso.code scope"));
+
+        await Assert.ThrowsAsync<IntegrationSyncException>(() => _service.SyncWorkItemsAsync(userId, updatedSince: null));
+
+        Assert.Equal(DomainIntegrationStatus.Active, profile.Status);
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should report an incomplete sync instead of an empty result when the profile is not active")]
+    public async Task SyncWorkItemsAsyncShouldThrowWhenProfileInvalidAsync()
+    {
+        const long userId = 9;
+        var profile = ArrangeSync(userId, workItemIds: []);
+        profile.Status = DomainIntegrationStatus.Invalid;
+
+        await Assert.ThrowsAsync<IntegrationSyncException>(() => _service.SyncWorkItemsAsync(userId, updatedSince: null));
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should record the error on the profile when the sync is incomplete")]
+    public async Task SyncWorkItemsAsyncShouldRecordErrorOnIncompleteSyncAsync()
+    {
+        const long userId = 9;
+        var profile = ArrangeSync(userId, workItemIds: []);
+        profile.Status = DomainIntegrationStatus.Invalid;
+
+        await Assert.ThrowsAsync<IntegrationSyncException>(() => _service.SyncWorkItemsAsync(userId, updatedSince: null));
+
+        Assert.NotNull(profile.LastSyncAt);
+        Assert.Contains("reconnect", profile.LastSyncError);
+        await _profileRepository.Received().UpdateAsync(profile);
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should record a clean result on the profile after a successful sync")]
+    public async Task SyncWorkItemsAsyncShouldRecordSuccessAsync()
+    {
+        const long userId = 9;
+        var profile = ArrangeSync(userId, workItemIds: []);
+
+        await _service.SyncWorkItemsAsync(userId, updatedSince: null);
+
+        Assert.NotNull(profile.LastSyncAt);
+        Assert.Null(profile.LastSyncError);
     }
 
     // -------------------------------------------------------------------------
@@ -320,6 +372,44 @@ public class AdoServiceTests
 
         Assert.True(existing.State.IsClosed);
         Assert.True(existing.State.IsDone);
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should treat a custom state whose category is Completed or Removed as closed")]
+    public async Task SyncWorkItemsAsyncShouldCloseByStateCategoryAsync()
+    {
+        _adoClient.GetWorkItemTypeStatesAsync(Pat, Organization, Project, "Task", Arg.Any<CancellationToken>())
+            .Returns([
+                new AdoWorkItemTypeStateDTO { Name = "Doing", Category = "InProgress" },
+                new AdoWorkItemTypeStateDTO { Name = "Shipped", Category = "Completed" },
+                new AdoWorkItemTypeStateDTO { Name = "Cancelled", Category = "Removed" }
+            ]);
+
+        var shipped = await SyncExistingWorkItemAsync(14, MakeFields(state: "Shipped", workItemType: "Task", commentCount: 2), storedCommentCount: 2, startDone: false);
+
+        Assert.True(shipped.State.IsClosed);
+        Assert.True(shipped.State.IsDone);
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should not treat a state as closed by name when its category says it is still open")]
+    public async Task SyncWorkItemsAsyncShouldTrustCategoryOverNameAsync()
+    {
+        _adoClient.GetWorkItemTypeStatesAsync(Pat, Organization, Project, "Task", Arg.Any<CancellationToken>())
+            .Returns([new AdoWorkItemTypeStateDTO { Name = "Done", Category = "InProgress" }]);
+
+        var existing = await SyncExistingWorkItemAsync(15, MakeFields(state: "Done", workItemType: "Task", commentCount: 2), storedCommentCount: 2, startDone: false);
+
+        Assert.False(existing.State.IsClosed);
+    }
+
+    [Fact(DisplayName = "SyncWorkItemsAsync should fall back to the built-in closed state names when the type's states cannot be read")]
+    public async Task SyncWorkItemsAsyncShouldFallBackToStateNamesAsync()
+    {
+        _adoClient.GetWorkItemTypeStatesAsync(Pat, Organization, Project, "Task", Arg.Any<CancellationToken>())
+            .Returns<Task<IReadOnlyList<AdoWorkItemTypeStateDTO>>>(_ => throw new HttpRequestException("boom", null, System.Net.HttpStatusCode.Forbidden));
+
+        var existing = await SyncExistingWorkItemAsync(16, MakeFields(state: "Closed", workItemType: "Task", commentCount: 2), storedCommentCount: 2, startDone: false);
+
+        Assert.True(existing.State.IsClosed);
     }
 
     [Fact(DisplayName = "SyncWorkItemsAsync should correct the stored type of an existing generic work item without reopening it")]

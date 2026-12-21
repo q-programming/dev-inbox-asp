@@ -23,6 +23,13 @@ public interface IAdoClient
     Task<IReadOnlyList<AdoProjectDTO>> GetProjectsAsync(string personalAccessToken, string organization, CancellationToken ct = default);
 
     /// <summary>
+    /// Lists a work item type's states with their category (Completed/Removed/…) via
+    /// <c>GET {organization}/{project}/_apis/wit/workitemtypes/{type}/states</c> — how "closed" is
+    /// detected independent of the process template's custom state names.
+    /// </summary>
+    Task<IReadOnlyList<AdoWorkItemTypeStateDTO>> GetWorkItemTypeStatesAsync(string personalAccessToken, string organization, string project, string workItemType, CancellationToken ct = default);
+
+    /// <summary>
     /// Runs a WIQL query scoped to a single project and returns the matching work item ids —
     /// <c>POST {organization}/{project}/_apis/wit/wiql</c>. WIQL never returns field values, only
     /// ids/urls, hence the separate <see cref="GetWorkItemsBatchAsync"/> call to hydrate them.

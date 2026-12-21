@@ -1,3 +1,4 @@
+using DevInbox.Web.Features.Sync.Domain;
 using DevInbox.Web.Features.GitHub;
 using DevInbox.Web.Features.GitHub.Client;
 using DevInbox.Web.Features.GitHub.Client.DTO;
@@ -131,10 +132,35 @@ public class GitHubServiceTests
                 "token-abc", Arg.Any<string>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new GraphQLHttpRequestException(System.Net.HttpStatusCode.Unauthorized, null!, "Bad credentials"));
 
-        await _service.SyncUserPRAsync(1, updatedSince: null);
+        await Assert.ThrowsAsync<IntegrationSyncException>(() => _service.SyncUserPRAsync(1, updatedSince: null));
 
         Assert.Equal(DomainIntegrationStatus.Invalid, profile.Status);
-        await _profileRepository.Received(1).UpdateAsync(profile);
+        Assert.Contains("401", profile.LastSyncError);
+        Assert.NotNull(profile.LastSyncAt);
+        await _profileRepository.Received().UpdateAsync(profile);
+    }
+
+    [Fact(DisplayName = "SyncUserPRAsync should record zero counts and no error on a successful sync without changes")]
+    public async Task SyncUserPRAsyncShouldRecordSuccessfulSyncAsync()
+    {
+        var profile = BuildProfile(userId: 1, accessToken: "token-abc", login: "octocat");
+        _profileRepository.GetByUserIdAsync(1).Returns(profile);
+
+        await _service.SyncUserPRAsync(1, updatedSince: null);
+
+        Assert.NotNull(profile.LastSyncAt);
+        Assert.Null(profile.LastSyncError);
+        Assert.Equal(0, profile.LastSyncAdded);
+    }
+
+    [Fact(DisplayName = "SyncUserPRAsync should report an incomplete sync instead of an empty result when the profile is already invalid")]
+    public async Task SyncUserPRAsyncShouldThrowWhenProfileInvalidAsync()
+    {
+        var profile = BuildProfile(userId: 1, accessToken: "token-abc", login: "octocat");
+        profile.Status = DomainIntegrationStatus.Invalid;
+        _profileRepository.GetByUserIdAsync(1).Returns(profile);
+
+        await Assert.ThrowsAsync<IntegrationSyncException>(() => _service.SyncUserPRAsync(1, updatedSince: null));
     }
 
     [Fact(DisplayName = "SyncUserPRAsync should request open PRs only when updatedSince is null (initial sync)")]

@@ -18,6 +18,7 @@ import AppHeader from './AppHeader.tsx';
 const mockMutate = vi.fn();
 
 vi.mock('@shared/hooks/useAuthQuery', () => ({
+  authKeys: { me: ['auth', 'me'] },
   useLogoutMutation: () => ({ mutate: mockMutate, isPending: false }),
 }));
 

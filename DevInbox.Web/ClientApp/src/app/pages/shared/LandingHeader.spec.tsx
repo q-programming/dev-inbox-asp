@@ -19,6 +19,21 @@ describe('LandingHeader', () => {
     });
   });
 
+  describe('navigation links', () => {
+    it('should link the logo to the home route', () => {
+      renderHeader();
+      expect(screen.getByLabelText('Dev Inbox home').getAttribute('href')).toBe(AppRoute.HOME);
+    });
+
+    it('should link Features, Integrations and Help to their routes', () => {
+      renderHeader();
+      const href = (name: string) => screen.getByRole('link', { name, hidden: true }).getAttribute('href');
+      expect(href('Features')).toBe(AppRoute.HOME);
+      expect(href('Integrations')).toBe(AppRoute.INTEGRATIONS);
+      expect(href('Help')).toBe(AppRoute.DOCS);
+    });
+  });
+
   describe('branding', () => {
     it('should render the logo image', () => {
       renderHeader();

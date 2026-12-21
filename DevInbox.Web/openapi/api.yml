@@ -720,10 +720,34 @@ components:
           $ref: "#/components/schemas/IntegrationType"
         authMethod:
           $ref: "#/components/schemas/IntegrationAuthMethod"       
+        lastSync:
+          allOf:
+            - $ref: "#/components/schemas/SyncResultDto"
+          nullable: true
+          description: Outcome of the last sync of this connection; null when it has never synced.
         organization:
           type: string
           nullable: true
           description: Azure DevOps organization name this connection is scoped to (e.g. "contoso"). Always null for GitHub — Ado connects one organization at a time (see AdoProfile), so a user may have several Ado integration entries, one per organization.
+
+    SyncResultDto:
+      type: object
+      additionalProperties: false
+      required: [at, added, updated, closed]
+      properties:
+        at:
+          type: string
+          format: date-time
+        added:
+          type: integer
+        updated:
+          type: integer
+        closed:
+          type: integer
+        error:
+          type: string
+          nullable: true
+          description: Plain-text reason the sync was incomplete or failed; null on full success.
 
     IntegrationType:
       type: string
@@ -828,6 +852,7 @@ components:
         lastSyncCompletedAt:
           type: string
           format: date-time
+          nullable: true
 
     InboxSummary:
         type: object

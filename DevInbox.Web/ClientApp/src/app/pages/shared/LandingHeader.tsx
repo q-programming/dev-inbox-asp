@@ -13,7 +13,11 @@ import CloseIcon from '@mui/icons-material/Close';
 import { Link as RouterLink } from 'react-router-dom';
 import { AppRoute } from '@app/routes';
 
-const NAV_LINKS = ['Features', 'Integrations', 'Pricing?'];
+const NAV_LINKS = [
+  { label: 'Features', to: AppRoute.HOME },
+  { label: 'Integrations', to: AppRoute.INTEGRATIONS },
+  { label: 'Help', to: AppRoute.DOCS },
+];
 
 /** Sticky header for the public landing page — white bg, nav links, auth actions. */
 const LandingHeader = () => {
@@ -33,7 +37,18 @@ const LandingHeader = () => {
     >
       <Toolbar sx={{ justifyContent: 'space-between', gap: 2 }}>
         {/* Logo + wordmark */}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 140 }}>
+        <Box
+          component={RouterLink}
+          to={AppRoute.HOME}
+          aria-label="Dev Inbox home"
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1.5,
+            minWidth: 140,
+            textDecoration: 'none',
+          }}
+        >
           <Box
             component="img"
             src="/logo.svg"
@@ -54,10 +69,11 @@ const LandingHeader = () => {
 
         {/* Centre nav */}
         <Box sx={{ display: { xs: 'none', md: 'flex' }, gap: 3 }}>
-          {NAV_LINKS.map((label) => (
+          {NAV_LINKS.map(({ label, to }) => (
             <MuiLink
               key={label}
-              href="#"
+              component={RouterLink}
+              to={to}
               underline="none"
               variant="body2"
               color="text.secondary"
@@ -125,10 +141,11 @@ const LandingHeader = () => {
           </Box>
 
           <Stack spacing={1.5}>
-            {NAV_LINKS.map((label) => (
+            {NAV_LINKS.map(({ label, to }) => (
               <MuiLink
                 key={label}
-                href="#"
+                component={RouterLink}
+                to={to}
                 underline="none"
                 variant="body1"
                 color="text.primary"

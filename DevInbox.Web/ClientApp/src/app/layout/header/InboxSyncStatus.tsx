@@ -66,6 +66,10 @@ export const InboxSyncStatus = () => {
     (state) => state.status?.syncStatus === SyncStatus.Running
   );
 
+  const isSyncFailed = useInboxStore(
+    (state) => state.status?.syncStatus === SyncStatus.Failed
+  );
+
   // The store only updates on an actual heartbeat/sync event, so without this the "Synced N min
   // ago" text would freeze at whatever it read on the last store update (e.g. stuck forever on
   // "Synced just now") even though real time keeps passing between those updates. Re-render every
@@ -117,17 +121,14 @@ export const InboxSyncStatus = () => {
 
       <Typography
         variant="caption"
-        color="text.secondary"
+        color={isSyncFailed && !isSyncRunning ? 'warning.main' : 'text.secondary'}
         sx={{
           whiteSpace: 'nowrap',
         }}
       >
         {isSyncRunning
           ? 'Sync ongoing'
-          : formatSyncTime(
-              status?.lastSyncCompletedAt,
-              now,
-            )}
+          : `${formatSyncTime(status?.lastSyncCompletedAt, now)}${isSyncFailed ? ' (last sync incomplete)' : ''}`}
       </Typography>
     </Box>
   );

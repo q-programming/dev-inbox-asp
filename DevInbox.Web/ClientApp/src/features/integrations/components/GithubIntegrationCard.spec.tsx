@@ -27,6 +27,34 @@ beforeEach(() => {
 });
 
 describe('GithubIntegrationCard', () => {
+  it('shows the last sync error, collapsed by default', async () => {
+    const user = userEvent.setup();
+    useUserStore.setState({
+      identity: {
+        id: 1,
+        email: 'jane@dev.com',
+        accountType: AccountType.REGULAR,
+        integrations: [
+          {
+            type: IntegrationType.Github,
+            status: IntegrationStatus.ACTIVE,
+            lastSync: { at: new Date(), added: 0, updated: 0, closed: 0, error: 'rate limited' },
+          },
+        ],
+      },
+    });
+    renderWithProviders(<GithubIntegrationCard />);
+
+    expect(screen.queryByTestId('github-last-sync-content')).toBeNull();
+    await user.click(screen.getByTestId('github-last-sync-toggle'));
+    expect(screen.getByTestId('github-last-sync-error')).toHaveTextContent('rate limited');
+  });
+
+  it('disables browser autofill on the token field', () => {
+    renderWithProviders(<GithubIntegrationCard />);
+    expect(screen.getByTestId('github-pat-input').querySelector('input')).toHaveAttribute('autocomplete', 'new-password');
+  });
+
   describe('disconnected state', () => {
     it('shows no connected badge and no expired badge', () => {
       renderWithProviders(<GithubIntegrationCard />);

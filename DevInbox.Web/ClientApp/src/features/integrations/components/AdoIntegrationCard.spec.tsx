@@ -128,6 +128,30 @@ describe('AdoIntegrationCard', () => {
       expect(screen.getByTestId('ado-disconnect-btn')).toBeTruthy();
     });
 
+    it('shows the last sync result of the organization, collapsed by default', async () => {
+      const user = userEvent.setup();
+      setIdentity([
+        {
+          id: 1,
+          type: IntegrationType.Ado,
+          status: IntegrationStatus.ACTIVE,
+          organization: 'contoso',
+          lastSync: { at: new Date(), added: 1, updated: 2, closed: 4 },
+        },
+      ]);
+      renderWithProviders(<AdoIntegrationCard />);
+
+      expect(screen.queryByTestId('ado-last-sync-content')).toBeNull();
+      await user.click(screen.getByTestId('ado-last-sync-toggle'));
+      expect(screen.getByText('1 added, 2 updated, 4 closed')).toBeTruthy();
+    });
+
+    it('disables browser autofill on the organization and token fields', () => {
+      renderWithProviders(<AdoIntegrationCard />);
+      expect(screen.getByTestId('ado-organization-input').querySelector('input')).toHaveAttribute('autocomplete', 'off');
+      expect(screen.getByTestId('ado-pat-input').querySelector('input')).toHaveAttribute('autocomplete', 'new-password');
+    });
+
     it('still shows the connect form to add another organization', () => {
       renderWithProviders(<AdoIntegrationCard />);
       expect(screen.getByTestId('ado-organization-input')).toBeTruthy();
