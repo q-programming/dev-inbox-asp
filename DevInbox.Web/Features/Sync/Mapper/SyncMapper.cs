@@ -18,6 +18,19 @@ public partial class SyncMapper
         InboxItemId = change.Item.Id
     };
 
+    /// <summary>Last-sync outcome of a connection, or null when it has never synced.</summary>
+    public static SyncResultDto? ToSyncResult(IntegrationProfile profile) =>
+        profile.LastSyncAt is { } at
+            ? new SyncResultDto
+            {
+                At = at,
+                Added = profile.LastSyncAdded,
+                Updated = profile.LastSyncUpdated,
+                Closed = profile.LastSyncClosed,
+                Error = profile.LastSyncError
+            }
+            : null;
+
     private partial ItemSource ToItemSource(Inbox.Domain.ItemSource source);
 
     // Names differ from the domain enum (Created -> New) so this can't rely on Mapperly's

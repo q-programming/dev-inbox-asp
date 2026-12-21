@@ -11,6 +11,7 @@ import ManageAccountsIcon from '@mui/icons-material/ManageAccounts';
 import HubIcon from '@mui/icons-material/Hub';
 import SyncOutlinedIcon from '@mui/icons-material/SyncOutlined';
 import PaletteIcon from '@mui/icons-material/Palette';
+import HelpOutlineIcon from '@mui/icons-material/HelpOutlined';
 import LogoutIcon from '@mui/icons-material/Logout';
 import { Link as RouterLink } from 'react-router-dom';
 import { AppRoute } from '@app/routes.ts';
@@ -129,6 +130,12 @@ const ProfileMenuContent = ({
         Integration Status
       </MenuItem>
       <Divider />
+      <MenuItem component={RouterLink} to={AppRoute.HELP} dense data-testid="profile-menu-help">
+        <ListItemIcon>
+          <HelpOutlineIcon fontSize="small" />
+        </ListItemIcon>
+        Help
+      </MenuItem>
       <MenuItem
         dense
         onClick={handleLogout}

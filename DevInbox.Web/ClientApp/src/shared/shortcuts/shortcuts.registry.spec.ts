@@ -183,6 +183,28 @@ describe('shortcuts.registry', () => {
     });
   });
 
+  describe('open-item-url', () => {
+    it('should open the PR or work item url in a new tab', () => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      action('open-item-url').run(
+        makeCtx({ selectedItemDetails: { source: 'Ado', ado: { url: 'https://ado/1' } } as ShortcutContext['selectedItemDetails'] }),
+      );
+      action('open-item-url').run(
+        makeCtx({ selectedItemDetails: { source: 'Github', github: { url: 'https://gh/2' } } as ShortcutContext['selectedItemDetails'] }),
+      );
+      expect(open).toHaveBeenCalledWith('https://ado/1', '_blank', 'noopener,noreferrer');
+      expect(open).toHaveBeenCalledWith('https://gh/2', '_blank', 'noopener,noreferrer');
+      open.mockRestore();
+    });
+
+    it('should be a no-op when the open item has no url', () => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      action('open-item-url').run(makeCtx({ selectedItemDetails: undefined }));
+      expect(open).not.toHaveBeenCalled();
+      open.mockRestore();
+    });
+  });
+
   describe('attach-note', () => {
     it('should open the note modal with the selected item and raise an alert', () => {
       const details = { id: 42, title: 'PR title', attachedNote: undefined } as ShortcutContext['selectedItemDetails'];

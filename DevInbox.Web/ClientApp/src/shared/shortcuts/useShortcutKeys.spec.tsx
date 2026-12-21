@@ -171,6 +171,12 @@ describe('useShortcutKeys', () => {
       expect(lastDispatchedId()).toBe('toggle-save');
     });
 
+    it('should dispatch "open-item-url" on plain "o"', () => {
+      renderShortcuts();
+      fireKey('o');
+      expect(lastDispatchedId()).toBe('open-item-url');
+    });
+
     it('should dispatch "toggle-done" on plain "d"', () => {
       renderShortcuts();
       fireKey('d');

@@ -6,38 +6,13 @@ using DevInbox.Web.Features.Sync.Domain;
 namespace DevInbox.Web.Features.GitHub.Domain;
 
 [Table("gh_profile")]
-public class GitHubProfile
+public class GitHubProfile : IntegrationProfile
 {
-    public long Id { get; set; }
-
-    public long UserId { get; set; }
-
-    [ForeignKey(nameof(UserId))]
-    public User User { get; set; } = null!;
+    public GitHubProfile() => AuthMethod = IntegrationAuthMethod.OAuthApp;
 
     public long GitHubUserId { get; set; }
 
     public string GitHubLogin { get; set; } = null!;
 
     public string? AvatarUrl { get; set; }
-
-    [Column("github_token")]
-    [MaxLength(512)]
-    public string? AccessToken { get; set; }
-
-    /// <summary>How the stored <see cref="AccessToken"/> was obtained — determines refresh behavior.</summary>
-    public IntegrationAuthMethod AuthMethod { get; set; } = IntegrationAuthMethod.OAuthApp;
-
-    /// <summary>
-    /// Expiry date for a PAT-based token, as reported by the user at connect time. Null for
-    /// OAuth-based tokens, which are refreshed automatically on every login.
-    /// </summary>
-    public DateTimeOffset? TokenExpiresAt { get; set; }
-
-    /// <summary>
-    /// Health of the stored token. Flipped to <see cref="IntegrationStatus.Invalid"/> when a
-    /// GitHub API call fails with 401 — the user must reconnect. Not the same as "expired": expiry is
-    /// a known future date (PAT only); invalid means GitHub has already rejected the token.
-    /// </summary>
-    public IntegrationStatus Status { get; set; } = IntegrationStatus.Active;
 }

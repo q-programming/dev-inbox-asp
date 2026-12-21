@@ -16,6 +16,7 @@ import {
   useConnectIntegrationPatMutation,
   useDisconnectIntegrationMutation,
 } from '@feature/integrations/hooks/useIntegrationsMutation';
+import LastSyncDetails from '@feature/integrations/components/LastSyncDetails';
 import ConfirmModal from '@shared/components/confirmModal/ConfirmModal';
 
 /** GitHub connection mode — mirrors the two auth flows the backend supports. */
@@ -113,6 +114,8 @@ const GithubIntegrationCard = memo(() => {
         </Button>
       )}
 
+      {integration && <LastSyncDetails result={integration.lastSync} testId="github-last-sync" />}
+
       {!isConnected && (
         <>
           <ToggleButtonGroup
@@ -138,6 +141,8 @@ const GithubIntegrationCard = memo(() => {
               </Typography>
               <TextField
                 label="Personal Access Token"
+                autoComplete="new-password"
+                name="github-pat"
                 type="password"
                 size="small"
                 fullWidth

@@ -64,10 +64,38 @@ public class GitHubService(
             logger.LogWarning("No GitHub profile found for user {UserId}", userId);
             return [];
         }
+
+        try
+        {
+            var changes = await SyncProfileAsync(profile, updatedSince, ct);
+            profile.RecordSync(changes);
+            await repository.UpdateAsync(profile);
+            return changes;
+        }
+        catch (IntegrationSyncException ex)
+        {
+            profile.RecordSync(ex.PartialItems, ex.Message);
+            await repository.UpdateAsync(profile);
+            throw;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            profile.RecordSync([], $"Sync failed ({ex.GetType().Name}).");
+            await repository.UpdateAsync(profile);
+            throw;
+        }
+    }
+
+    private async Task<IReadOnlyList<InboxItemChange>> SyncProfileAsync(
+        GitHubProfile profile,
+        DateTimeOffset? updatedSince,
+        CancellationToken ct)
+    {
+        var userId = profile.UserId;
         if (profile.Status != Sync.Domain.IntegrationStatus.Active)
         {
             logger.LogWarning("GitHub profile for user {UserId} is not active (status: {Status})", userId, profile.Status);
-            return [];
+            throw new IntegrationSyncException($"GitHub is {profile.Status} — reconnect it in Settings.");
         }
 
         var accessToken = profile.AccessToken
@@ -96,7 +124,7 @@ public class GitHubService(
             logger.LogWarning(ex, "[GitHub] Token rejected for {GitHubLogin} — marking integration invalid", profile.GitHubLogin);
             profile.Status = Sync.Domain.IntegrationStatus.Invalid;
             await repository.UpdateAsync(profile);
-            return [];
+            throw new IntegrationSyncException("GitHub token rejected (401) — reconnect it in Settings.", innerException: ex);
         }
 
         logger.LogDebug(

@@ -7,6 +7,7 @@ using DevInbox.Web.Features.ADO.Domain;
 using DevInbox.Web.Features.Inbox.Domain;
 using DevInbox.Web.Features.Sync.Domain;
 using DevInbox.Web.Infrastructure.OpenApi.Generated;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using InboxReason = DevInbox.Web.Features.Inbox.Domain.InboxReason;
 using ItemSource = DevInbox.Web.Features.Inbox.Domain.ItemSource;
@@ -20,8 +21,14 @@ public class AdoService(
     IInboxItemRepository inboxItemRepository,
     IAdoClient adoClient,
     IOptions<AdoOptions> options,
+    IMemoryCache cache,
     ILogger<AdoService> logger) : IService, IAdoService
 {
+    private static readonly TimeSpan StateCategoriesCacheTtl = TimeSpan.FromHours(6);
+
+    /// <summary>State categories (Azure DevOps' process-independent grouping) that mean the item is finished.</summary>
+    private static readonly string[] ClosedStateCategories = ["Completed", "Removed", "Resolved"];
+
     /// <summary>
     /// How long the cached project list (<see cref="AdoProfile.ProjectsJson"/>) is trusted before a
     /// normal sync re-discovers it — bounds the "a project was added/removed" staleness window
@@ -66,7 +73,7 @@ public class AdoService(
             await inboxItemRepository.DeleteAsync(item);
             throw new NotFoundException($"ADO item {item.ExternalId} no longer exists and has been removed from your inbox.");
         }
-        catch (Exception ex) when (IsUnauthorized(ex))
+        catch (Exception ex) when (IsAuthRejected(ex))
         {
             await MarkInvalidAsync(profile, ex);
             throw new ForbiddenException(
@@ -215,7 +222,7 @@ public class AdoService(
                 details[item.Id] = item;
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException && !IsUnauthorized(ex))
+        catch (Exception ex) when (ex is not OperationCanceledException && !IsAuthRejected(ex))
         {
             logger.LogDebug(ex, "[ADO] Could not resolve linked work items of {WorkItemId}; showing ids only", workItem.Id);
         }
@@ -271,11 +278,44 @@ public class AdoService(
         }
 
         var changedItems = new List<InboxItemChange>();
+        var failures = new List<string>();
         foreach (var profile in profiles)
         {
-            changedItems.AddRange(await SyncProfileAsync(profile, updatedSince, forceFullSync, ct));
+            try
+            {
+                var profileChanges = await SyncProfileAsync(profile, updatedSince, forceFullSync, ct);
+                changedItems.AddRange(profileChanges);
+                await RecordSyncAsync(profile, profileChanges, null);
+            }
+            catch (IntegrationSyncException ex)
+            {
+                changedItems.AddRange(ex.PartialItems);
+                failures.Add(ex.Message);
+                await RecordSyncAsync(profile, ex.PartialItems.ToList(), ex.Message);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "[ADO] Sync failed for organization {Organization}", profile.Organization);
+                var message = $"Organization '{profile.Organization}': sync failed ({ex.GetType().Name}).";
+                failures.Add(message);
+                await RecordSyncAsync(profile, [], message);
+            }
         }
+
+        // One organization failing must not hide the others' results, but the caller still has to
+        // know the sync was incomplete (it keeps its checkpoint where it was).
+        if (failures.Count > 0)
+        {
+            throw new IntegrationSyncException(string.Join(" ", failures), changedItems);
+        }
+
         return changedItems;
+    }
+
+    private async Task RecordSyncAsync(AdoProfile profile, IReadOnlyCollection<InboxItemChange> changes, string? error)
+    {
+        profile.RecordSync(changes, error);
+        await repository.UpdateAsync(profile);
     }
 
     private async Task<IReadOnlyList<InboxItemChange>> SyncProfileAsync(
@@ -287,7 +327,8 @@ public class AdoService(
         if (profile.Status != Sync.Domain.IntegrationStatus.Active)
         {
             logger.LogWarning("ADO profile for user {UserId}/organization {Organization} is not active (status: {Status})", profile.UserId, profile.Organization, profile.Status);
-            return [];
+            throw new IntegrationSyncException(
+                $"Organization '{profile.Organization}' is {profile.Status} — reconnect it in Settings.");
         }
 
         var accessToken = profile.AccessToken
@@ -309,7 +350,8 @@ public class AdoService(
         catch (Exception ex) when (IsUnauthorized(ex))
         {
             await MarkInvalidAsync(profile, ex);
-            return [];
+            throw new IntegrationSyncException(
+                $"Organization '{profile.Organization}': token rejected (401) — reconnect it in Settings.", innerException: ex);
         }
 
         if (projects.Count == 0)
@@ -326,13 +368,15 @@ public class AdoService(
             var workItems = results.SelectMany(r => r.WorkItems).ToList();
             var pullRequests = results.SelectMany(r => r.PullRequests).ToList();
             var staleProjectCount = results.Count(r => r.ProjectIsStale);
+            var forbiddenProjects = results.Where(r => r.ForbiddenProject is not null).Select(r => r.ForbiddenProject!).ToList();
 
             logger.LogDebug(
                 "[ADO] Fetched {WorkItemCount} work item(s) and {PrCount} pull request(s) across {ProjectCount} project(s) for {AdoLogin} (organization {Organization}){StaleSuffix}",
                 workItems.Count, pullRequests.Count, projects.Count, profile.AdoLogin, profile.Organization,
                 staleProjectCount > 0 ? $" ({staleProjectCount} stale project(s) skipped, cache invalidated)" : string.Empty);
 
-            changedItems.AddRange(await UpsertWorkItemsAsync(profile, workItems));
+            var closedStates = await ResolveClosedStatesAsync(profile, accessToken, workItems, ct);
+            changedItems.AddRange(await UpsertWorkItemsAsync(profile, workItems, closedStates));
             changedItems.AddRange(await UpsertPullRequestsAsync(profile, pullRequests));
 
             // At least one cached project 404'd (renamed/deleted/access revoked since it was last
@@ -344,11 +388,21 @@ public class AdoService(
                 profile.ProjectsSyncedAt = null;
                 await repository.UpdateAsync(profile);
             }
+
+            // 403 only means this project (or scope) is off-limits for the PAT, not that the PAT is
+            // dead — the other projects were synced above; surface the gap instead of invalidating.
+            if (forbiddenProjects.Count > 0)
+            {
+                throw new IntegrationSyncException(
+                    $"Organization '{profile.Organization}': access denied (403) for project(s) {string.Join(", ", forbiddenProjects)} — check the PAT scopes/permissions.",
+                    changedItems);
+            }
         }
         catch (Exception ex) when (IsUnauthorized(ex))
         {
             await MarkInvalidAsync(profile, ex);
-            return [];
+            throw new IntegrationSyncException(
+                $"Organization '{profile.Organization}': token rejected (401) — reconnect it in Settings.", changedItems, ex);
         }
 
         logger.LogDebug("[ADO] Synchronization completed for {AdoLogin} (organization {Organization})", profile.AdoLogin, profile.Organization);
@@ -399,7 +453,7 @@ public class AdoService(
     /// stale) rather than a real error, so it's isolated to this one project (<see cref="ProjectIsStale"/>)
     /// instead of failing the whole <c>Task.WhenAll</c> batch and losing every other project's results.
     /// </summary>
-    private async Task<(List<AdoWorkItemDTO> WorkItems, List<(AdoPullRequestDTO PullRequest, InboxReason Reason)> PullRequests, bool ProjectIsStale)> SyncProjectAsync(
+    private async Task<(List<AdoWorkItemDTO> WorkItems, List<(AdoPullRequestDTO PullRequest, InboxReason Reason)> PullRequests, bool ProjectIsStale, string? ForbiddenProject)> SyncProjectAsync(
         AdoProfile profile,
         string accessToken,
         AdoProjectRef project,
@@ -407,13 +461,25 @@ public class AdoService(
         bool isInitialSync,
         CancellationToken ct)
     {
+        var workItems = new List<AdoWorkItemDTO>();
+        var pullRequests = new List<(AdoPullRequestDTO, InboxReason)>();
+        string? forbidden = null;
         try
         {
-            var wiql = BuildWiql(updatedSince, isInitialSync);
-            var ids = await adoClient.QueryWorkItemIdsAsync(accessToken, profile.Organization, project.Name, wiql, ct);
-            var workItems = ids.Count == 0
-                ? []
-                : (await adoClient.GetWorkItemsBatchAsync(accessToken, profile.Organization, project.Name, ids, ct)).ToList();
+            try
+            {
+                var wiql = BuildWiql(updatedSince, isInitialSync);
+                var ids = await adoClient.QueryWorkItemIdsAsync(accessToken, profile.Organization, project.Name, wiql, ct);
+                if (ids.Count > 0)
+                {
+                    workItems = (await adoClient.GetWorkItemsBatchAsync(accessToken, profile.Organization, project.Name, ids, ct)).ToList();
+                }
+            }
+            catch (Exception ex) when (IsForbidden(ex))
+            {
+                logger.LogWarning(ex, "[ADO] Access denied (403) reading work items of project '{Project}' ({Organization})", project.Name, profile.Organization);
+                forbidden = $"{project.Name} (work items)";
+            }
 
             // Two separate searches (creatorId / reviewerId) rather than one, since Azure DevOps'
             // pull request search criteria only accepts one identity filter per call — the search also
@@ -428,7 +494,6 @@ public class AdoService(
             // the last sync) — never an unbounded full-history "all" call, which would otherwise
             // re-fetch every PR ever closed in the project on every single incremental tick.
             var seenIds = new HashSet<int>();
-            var pullRequests = new List<(AdoPullRequestDTO, InboxReason)>();
 
             async Task FetchAsync(string? creatorId, string? reviewerId, InboxReason reason)
             {
@@ -459,17 +524,25 @@ public class AdoService(
                 }
             }
 
-            await FetchAsync(creatorId: profile.AdoUserId, reviewerId: null, InboxReason.Authored);
-            await FetchAsync(creatorId: null, reviewerId: profile.AdoUserId, InboxReason.ReviewRequested);
+            try
+            {
+                await FetchAsync(creatorId: profile.AdoUserId, reviewerId: null, InboxReason.Authored);
+                await FetchAsync(creatorId: null, reviewerId: profile.AdoUserId, InboxReason.ReviewRequested);
+            }
+            catch (Exception ex) when (IsForbidden(ex))
+            {
+                logger.LogWarning(ex, "[ADO] Access denied (403) reading pull requests of project '{Project}' ({Organization})", project.Name, profile.Organization);
+                forbidden = forbidden is null ? $"{project.Name} (pull requests)" : $"{project.Name}";
+            }
 
-            return (workItems, pullRequests, false);
+            return (workItems, pullRequests, false, forbidden);
         }
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             logger.LogWarning(
                 "[ADO] Project '{Project}' ({Organization}) returned 404 — likely renamed/deleted/inaccessible since it was last discovered; skipping it for this sync",
                 project.Name, profile.Organization);
-            return ([], [], true);
+            return ([], [], true, null);
         }
     }
 
@@ -496,7 +569,7 @@ public class AdoService(
         return $"SELECT [System.Id] FROM WorkItems WHERE {where} ORDER BY [System.ChangedDate] DESC";
     }
 
-    private async Task<IReadOnlyList<InboxItemChange>> UpsertWorkItemsAsync(AdoProfile profile, List<AdoWorkItemDTO> workItems)
+    private async Task<IReadOnlyList<InboxItemChange>> UpsertWorkItemsAsync(AdoProfile profile, List<AdoWorkItemDTO> workItems, ClosedStates closedStates)
     {
         if (workItems.Count == 0)
         {
@@ -522,7 +595,7 @@ public class AdoService(
             var key = workItem.Id.ToString();
             if (existingByKey.TryGetValue(key, out var existing))
             {
-                switch (UpdateExistingWorkItem(existing, workItem, profile))
+                switch (UpdateExistingWorkItem(existing, workItem, profile, closedStates))
                 {
                     case WorkItemUpdate.Meaningful:
                         updatedItems.Add(existing);
@@ -538,7 +611,7 @@ public class AdoService(
                 // (e.g. a project list momentarily containing a duplicate entry) — without this,
                 // every duplicate occurrence would otherwise create its own separate InboxItem row,
                 // since existingByKey only reflects rows already persisted before this call started.
-                newItems.Add(CreateWorkItem(profile, profile.Organization, workItem));
+                newItems.Add(CreateWorkItem(profile, profile.Organization, workItem, closedStates));
             }
         }
 
@@ -643,9 +716,9 @@ public class AdoService(
             : $"{organization}/{project}";
     }
 
-    private static WorkItemUpdate UpdateExistingWorkItem(InboxItem existing, AdoWorkItemDTO workItem, AdoProfile profile)
+    private static WorkItemUpdate UpdateExistingWorkItem(InboxItem existing, AdoWorkItemDTO workItem, AdoProfile profile, ClosedStates closedStates)
     {
-        var isClosed = IsClosedWorkItem(workItem);
+        var isClosed = closedStates.IsClosed(workItem);
         var wasClosed = existing.State.IsClosed;
         var hasActivityChange = existing.ActivityAt != workItem.Fields.ChangedDate;
         var closedStateChanged = isClosed != wasClosed;
@@ -716,9 +789,9 @@ public class AdoService(
         Meaningful
     }
 
-    private static InboxItem CreateWorkItem(AdoProfile profile, string organization, AdoWorkItemDTO workItem)
+    private static InboxItem CreateWorkItem(AdoProfile profile, string organization, AdoWorkItemDTO workItem, ClosedStates closedStates)
     {
-        var isClosed = IsClosedWorkItem(workItem);
+        var isClosed = closedStates.IsClosed(workItem);
         return new InboxItem
         {
             InboxId = profile.UserId,
@@ -784,8 +857,73 @@ public class AdoService(
         };
     }
 
-    private static bool IsClosedWorkItem(AdoWorkItemDTO workItem) =>
-        workItem.Fields.State is { } state && ClosedWorkItemStates.Contains(state, StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// Resolves, per (project, work item type) present in this batch, which states are in a finished
+    /// category (Completed/Removed/Resolved). Process templates can rename or add states
+    /// ("Completed", "Cancelled", custom ones…), so the name list alone misses closed items; types whose
+    /// states can't be read (403, network…) fall back to <see cref="ClosedWorkItemStates"/>. Results
+    /// are cached since a type's states change rarely.
+    /// </summary>
+    private async Task<ClosedStates> ResolveClosedStatesAsync(
+        AdoProfile profile,
+        string accessToken,
+        IReadOnlyCollection<AdoWorkItemDTO> workItems,
+        CancellationToken ct)
+    {
+        var byType = new Dictionary<(string Project, string Type), HashSet<string>>();
+        var types = workItems
+            .Where(w => !string.IsNullOrEmpty(w.Fields.TeamProject) && !string.IsNullOrEmpty(w.Fields.WorkItemType))
+            .Select(w => (Project: w.Fields.TeamProject!, Type: w.Fields.WorkItemType!))
+            .Distinct();
+
+        foreach (var (project, type) in types)
+        {
+            var cacheKey = $"ado-closed-states:{profile.Organization}:{project}:{type}".ToLowerInvariant();
+            if (!cache.TryGetValue(cacheKey, out HashSet<string>? closed) || closed is null)
+            {
+                try
+                {
+                    var states = await adoClient.GetWorkItemTypeStatesAsync(accessToken, profile.Organization, project, type, ct);
+                    if (states is not { Count: > 0 })
+                    {
+                        continue;
+                    }
+
+                    closed = states
+                        .Where(s => s.Category is { } category && ClosedStateCategories.Contains(category, StringComparer.OrdinalIgnoreCase))
+                        .Select(s => s.Name)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    cache.Set(cacheKey, closed, StateCategoriesCacheTtl);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && !IsUnauthorized(ex))
+                {
+                    logger.LogDebug(ex, "[ADO] Could not read states of type '{Type}' in project '{Project}'; using the built-in closed state names", type, project);
+                    continue;
+                }
+            }
+
+            byType[(project.ToLowerInvariant(), type.ToLowerInvariant())] = closed;
+        }
+
+        return new ClosedStates(byType);
+    }
+
+    /// <summary>Decides whether a work item is closed from its type's state categories, or by state name when the categories are unknown.</summary>
+    private sealed class ClosedStates(Dictionary<(string Project, string Type), HashSet<string>> byType)
+    {
+        public bool IsClosed(AdoWorkItemDTO workItem)
+        {
+            if (workItem.Fields.State is not { } state)
+            {
+                return false;
+            }
+
+            var key = ((workItem.Fields.TeamProject ?? string.Empty).ToLowerInvariant(), (workItem.Fields.WorkItemType ?? string.Empty).ToLowerInvariant());
+            return byType.TryGetValue(key, out var closed)
+                ? closed.Contains(state)
+                : ClosedWorkItemStates.Contains(state, StringComparer.OrdinalIgnoreCase);
+        }
+    }
 
     private static bool IsClosedPullRequest(AdoPullRequestDTO pr) =>
         AdoPullRequestSearchStatusExtensions.ParseStatus(pr.Status) != AdoPullRequestSearchStatus.Active;
@@ -836,7 +974,16 @@ public class AdoService(
         await repository.UpdateAsync(profile);
     }
 
+    /// <summary>
+    /// Only 401 means the token itself is dead. 403 means "this token may not do that" (a project or
+    /// scope it can't access) and must not flag the whole integration invalid.
+    /// </summary>
     private static bool IsUnauthorized(Exception ex) =>
-        ex is AdoAuthorizationException
-        or HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden };
+        ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized };
+
+    private static bool IsForbidden(Exception ex) =>
+        ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden };
+
+    /// <summary>Single-item detail reads keep the strict reading: any 401/403 means the stored token can't do what the UI needs.</summary>
+    private static bool IsAuthRejected(Exception ex) => IsUnauthorized(ex) || IsForbidden(ex);
 }

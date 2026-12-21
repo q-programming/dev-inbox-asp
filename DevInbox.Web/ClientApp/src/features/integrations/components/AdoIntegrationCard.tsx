@@ -15,6 +15,7 @@ import {
   useConnectIntegrationPatMutation,
   useDisconnectAdoOrganizationMutation,
 } from '@feature/integrations/hooks/useIntegrationsMutation';
+import LastSyncDetails from '@feature/integrations/components/LastSyncDetails';
 import ConfirmModal from '@shared/components/confirmModal/ConfirmModal';
 
 /**
@@ -29,53 +30,61 @@ const AdoOrganizationRow = memo(({ integration }: { integration: IntegrationDto 
   const disconnect = useDisconnectAdoOrganizationMutation();
 
   return (
-    <Stack
-      direction="row"
-      sx={{ alignItems: 'center', gap: 1.5, py: 0.5 }}
-      data-testid="ado-organization-row"
-    >
-      <Typography variant="body2" sx={{ fontWeight: 600, flex: 1 }} data-testid="ado-organization-name">
-        {integration.organization}
-      </Typography>
-      {isConnected && (
-        <Chip
-          icon={<CheckCircleIcon />}
-          label="Connected"
-          color="success"
+    <Box data-testid="ado-organization-row">
+      <Stack direction="row" sx={{ alignItems: 'center', gap: 1.5, py: 0.5 }}>
+        <Typography
+          variant="body2"
+          sx={{ fontWeight: 600, flex: 1 }}
+          data-testid="ado-organization-name"
+        >
+          {integration.organization}
+        </Typography>
+        {isConnected && (
+          <Chip
+            icon={<CheckCircleIcon />}
+            label="Connected"
+            color="success"
+            size="small"
+            data-testid="ado-connected-badge"
+          />
+        )}
+        {isExpired && (
+          <Chip
+            label="Token expired"
+            color="warning"
+            size="small"
+            data-testid="ado-expired-badge"
+          />
+        )}
+        {isInvalid && (
+          <Chip label="Token invalid" color="error" size="small" data-testid="ado-invalid-badge" />
+        )}
+        <Button
+          variant="outlined"
+          color="inherit"
           size="small"
-          data-testid="ado-connected-badge"
+          onClick={() => setDisconnectConfirmOpen(true)}
+          disabled={disconnect.isPending}
+          data-testid="ado-disconnect-btn"
+        >
+          Disconnect
+        </Button>
+        <ConfirmModal
+          open={isDisconnectConfirmOpen}
+          title={`Disconnect "${integration.organization}"?`}
+          body="This action cannot be undone, and all work items and pull requests previously synced from this organization (and attached notes) will be removed from your inbox. Other connected organizations are not affected."
+          confirmLabel="Disconnect"
+          cancelLabel="Cancel"
+          loading={disconnect.isPending}
+          onConfirm={() => {
+            disconnect.mutate(integration.organization!);
+            setDisconnectConfirmOpen(false);
+          }}
+          onCancel={() => setDisconnectConfirmOpen(false)}
         />
-      )}
-      {isExpired && (
-        <Chip label="Token expired" color="warning" size="small" data-testid="ado-expired-badge" />
-      )}
-      {isInvalid && (
-        <Chip label="Token invalid" color="error" size="small" data-testid="ado-invalid-badge" />
-      )}
-      <Button
-        variant="outlined"
-        color="inherit"
-        size="small"
-        onClick={() => setDisconnectConfirmOpen(true)}
-        disabled={disconnect.isPending}
-        data-testid="ado-disconnect-btn"
-      >
-        Disconnect
-      </Button>
-      <ConfirmModal
-        open={isDisconnectConfirmOpen}
-        title={`Disconnect "${integration.organization}"?`}
-        body="This action cannot be undone, and all work items and pull requests previously synced from this organization (and attached notes) will be removed from your inbox. Other connected organizations are not affected."
-        confirmLabel="Disconnect"
-        cancelLabel="Cancel"
-        loading={disconnect.isPending}
-        onConfirm={() => {
-          disconnect.mutate(integration.organization!);
-          setDisconnectConfirmOpen(false);
-        }}
-        onCancel={() => setDisconnectConfirmOpen(false)}
-      />
-    </Stack>
+      </Stack>
+      <LastSyncDetails result={integration.lastSync} testId="ado-last-sync" />
+    </Box>
   );
 });
 AdoOrganizationRow.displayName = 'AdoOrganizationRow';
@@ -93,7 +102,9 @@ const AdoIntegrationCard = memo(() => {
     [allIntegrations],
   );
 
-  const activeCount = integrations.filter((entry) => entry.status === IntegrationStatus.ACTIVE).length;
+  const activeCount = integrations.filter(
+    (entry) => entry.status === IntegrationStatus.ACTIVE,
+  ).length;
 
   const [organization, setOrganization] = useState('');
   const [token, setToken] = useState('');
@@ -105,8 +116,18 @@ const AdoIntegrationCard = memo(() => {
       return;
     }
     connectPat.mutate(
-      { organization: organization.trim(), token: token.trim(), expiresAt: expiresAt ? new Date(expiresAt) : undefined },
-      { onSuccess: () => { setOrganization(''); setToken(''); setExpiresAt(''); } },
+      {
+        organization: organization.trim(),
+        token: token.trim(),
+        expiresAt: expiresAt ? new Date(expiresAt) : undefined,
+      },
+      {
+        onSuccess: () => {
+          setOrganization('');
+          setToken('');
+          setExpiresAt('');
+        },
+      },
     );
   };
 
@@ -119,7 +140,8 @@ const AdoIntegrationCard = memo(() => {
             Azure DevOps
           </Typography>
           <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-            Track assigned work items and pull requests across one or more Azure DevOps organizations.
+            Track assigned work items and pull requests across one or more Azure DevOps
+            organizations.
           </Typography>
         </Box>
         {activeCount > 0 && (
@@ -154,6 +176,8 @@ const AdoIntegrationCard = memo(() => {
         </Typography>
         <TextField
           label="Organization"
+          autoComplete="off"
+          name="ado-organization"
           size="small"
           value={organization}
           onChange={(event) => setOrganization(event.target.value)}
@@ -162,6 +186,8 @@ const AdoIntegrationCard = memo(() => {
         />
         <TextField
           label="Personal Access Token"
+          autoComplete="new-password"
+          name="ado-pat"
           type="password"
           size="small"
           fullWidth

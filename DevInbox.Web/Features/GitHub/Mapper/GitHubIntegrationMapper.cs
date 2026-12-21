@@ -18,11 +18,18 @@ public partial class GitHubIntegrationMapper
         var dto = MapCore(profile);
         dto.Type = IntegrationType.Github;
         dto.Status = ResolveStatus(profile);
+        dto.LastSync = Sync.Mapper.SyncMapper.ToSyncResult(profile);
         return dto;
     }
 
     [MapperIgnoreTarget(nameof(IntegrationDto.Type))]
     [MapperIgnoreTarget(nameof(IntegrationDto.Status))]
+    [MapperIgnoreTarget(nameof(IntegrationDto.LastSync))]
+    [MapperIgnoreSource(nameof(Sync.Domain.IntegrationProfile.LastSyncAt))]
+    [MapperIgnoreSource(nameof(Sync.Domain.IntegrationProfile.LastSyncAdded))]
+    [MapperIgnoreSource(nameof(Sync.Domain.IntegrationProfile.LastSyncUpdated))]
+    [MapperIgnoreSource(nameof(Sync.Domain.IntegrationProfile.LastSyncClosed))]
+    [MapperIgnoreSource(nameof(Sync.Domain.IntegrationProfile.LastSyncError))]
     [MapperIgnoreSource(nameof(GitHubProfile.AccessToken))]
     [MapperIgnoreSource(nameof(GitHubProfile.UserId))]
     [MapperIgnoreSource(nameof(GitHubProfile.User))]

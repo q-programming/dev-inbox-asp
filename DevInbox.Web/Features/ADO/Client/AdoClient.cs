@@ -54,6 +54,18 @@ public class AdoClient(HttpClient client) : IAdoClient, IService
         return result?.Value ?? [];
     }
 
+    public async Task<IReadOnlyList<AdoWorkItemTypeStateDTO>> GetWorkItemTypeStatesAsync(string personalAccessToken, string organization, string project, string workItemType, CancellationToken ct = default)
+    {
+        using var response = await SendAsync(
+            HttpMethod.Get,
+            $"{organization}/{Uri.EscapeDataString(project)}/_apis/wit/workitemtypes/{Uri.EscapeDataString(workItemType)}/states?api-version=7.1",
+            personalAccessToken,
+            ct: ct);
+
+        var result = await response.Content.ReadFromJsonAsync<AdoWorkItemTypeStatesResponseDTO>(cancellationToken: ct);
+        return result?.Value ?? [];
+    }
+
     public async Task<IReadOnlyList<int>> QueryWorkItemIdsAsync(string personalAccessToken, string organization, string project, string wiql, CancellationToken ct = default)
     {
         var body = new AdoWiqlRequestDTO { Query = wiql };

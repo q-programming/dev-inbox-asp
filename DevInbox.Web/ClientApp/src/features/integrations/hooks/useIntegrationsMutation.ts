@@ -1,4 +1,5 @@
 import { ConnectPatRequest, IntegrationDto, IntegrationsClient, IntegrationType } from '@api';
+import { heartbeatKeys } from '@feature/inbox/hooks/useInboxHeartBeat';
 import { inboxKeys } from '@feature/inbox/hooks/useInboxQuery';
 import { ApiError, apiFetch, BASE_URL } from '@shared/api/httpClient';
 import { authKeys } from '@shared/hooks/useAuthQuery.ts';
@@ -28,6 +29,8 @@ export const useConnectIntegrationPatMutation = (integration: IntegrationType) =
       // purge the /me and inbox queries so the new integration is reflected in the UI
       queryClient.invalidateQueries({ queryKey: authKeys.me });
       queryClient.invalidateQueries({ queryKey: inboxKeys.all });
+      // the backend starts a full sync right after connecting — pick up its status promptly
+      queryClient.invalidateQueries({ queryKey: heartbeatKeys.status });
     },
     meta: {
       errorMessage: (error: Error) =>

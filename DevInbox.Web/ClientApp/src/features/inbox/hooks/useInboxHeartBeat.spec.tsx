@@ -7,7 +7,9 @@ import { http, HttpResponse } from 'msw';
 import { type InboxStatus, SyncStatus } from '@api';
 import { createQueryClient } from '@shared/api/queryClient';
 import { server } from '@test/setupBrowserTests';
+import useAlertStore from '@shared/store/alert.store';
 import { INBOX_STORAGE_KEY, useInboxStore } from '../store/inbox.store';
+import { authKeys } from '@shared/hooks/useAuthQuery';
 import { inboxKeys } from './useInboxQuery';
 import { useInboxHeartbeat } from './useInboxHeartBeat';
 
@@ -76,6 +78,18 @@ describe('useInboxHeartbeat', () => {
     );
   });
 
+  it('should refresh the current user when the version changes so integration last-sync info updates', async () => {
+    useInboxStore.setState({ status: makeStatus({ version: 1 }), selectedItemId: undefined });
+    server.use(http.get(STATUS_PATH, () => HttpResponse.json(makeStatus({ version: 2 }))));
+
+    const { client, Wrapper } = makeWrapper();
+    client.setQueryData(authKeys.me, { id: 1 });
+
+    renderHook(() => useInboxHeartbeat(), { wrapper: Wrapper });
+
+    await waitFor(() => expect(client.getQueryState(authKeys.me)?.isInvalidated).toBe(true));
+  });
+
   it('should not invalidate inbox item queries when the version is unchanged', async () => {
     useInboxStore.setState({
       status: makeStatus({ version: 2 }),
@@ -102,6 +116,32 @@ describe('useInboxHeartbeat', () => {
 
     await waitFor(() => expect(useInboxStore.getState().status?.version).toBe(3));
     expect(client.getQueryState(inboxKeys.items)?.isInvalidated).not.toBe(true);
+  });
+
+  it('should warn once when the sync status transitions into failed', async () => {
+    useInboxStore.setState({ status: makeStatus({ syncStatus: SyncStatus.Running }) });
+    useAlertStore.setState({ alerts: [] });
+    server.use(
+      http.get(STATUS_PATH, () => HttpResponse.json(makeStatus({ syncStatus: SyncStatus.Failed }))),
+    );
+
+    const { Wrapper } = makeWrapper();
+    renderHook(() => useInboxHeartbeat(), { wrapper: Wrapper });
+
+    await waitFor(() => expect(useAlertStore.getState().alerts).toHaveLength(1));
+  });
+
+  it('should not warn for a failed status that was already known or is first loaded', async () => {
+    useAlertStore.setState({ alerts: [] });
+    server.use(
+      http.get(STATUS_PATH, () => HttpResponse.json(makeStatus({ syncStatus: SyncStatus.Failed }))),
+    );
+
+    const { Wrapper } = makeWrapper();
+    renderHook(() => useInboxHeartbeat(), { wrapper: Wrapper });
+
+    await waitFor(() => expect(useInboxStore.getState().status?.syncStatus).toBe(SyncStatus.Failed));
+    expect(useAlertStore.getState().alerts).toHaveLength(0);
   });
 
   it('should expose an error state when the heartbeat request fails', async () => {

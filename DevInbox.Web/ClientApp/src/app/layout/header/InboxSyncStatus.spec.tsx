@@ -115,6 +115,18 @@ describe('InboxSyncStatus', () => {
     expect(screen.getByTestId('inbox-sync-button')).toBeDisabled();
   });
 
+  it('flags the displayed time but does not warn for an already-failed status on load', () => {
+    inboxStoreState.status = {
+      syncStatus: SyncStatus.Failed,
+      lastSyncCompletedAt: new Date(NOW.getTime() - 60_000),
+    };
+
+    renderWithProviders(<InboxSyncStatus />);
+
+    expect(screen.getByText('Synced 1 min ago (last sync incomplete)')).toBeInTheDocument();
+    expect(addAlertMock).not.toHaveBeenCalled();
+  });
+
   it('triggers a manual sync and shows an alert when the sync button is clicked', async () => {
     vi.useRealTimers();
     const user = userEvent.setup();

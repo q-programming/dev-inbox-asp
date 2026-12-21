@@ -18,6 +18,9 @@ export enum AppRoute {
   SETTINGS = '/settings',
   PROFILE = '/profile',
   NOTES = '/notes',
+  DOCS = '/docs',
+  INTEGRATIONS = '/integrations',
+  HELP = '/help',
 }
 
 // ─── Navigation metadata ──────────────────────────────────────────────────────
